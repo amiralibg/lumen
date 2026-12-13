@@ -1,6 +1,6 @@
 # Component roadmap
 
-lumen now ships **177 live components across 14 groups** (up from 28) and eight complete apps, completing every item in Batch 2, Batch 3, Batch 4, and Batch 5 plus full CUI-parity collaboration, studio, enterprise, AI, developer-tools, visualization, date, and motion components. Every widget follows the look system: geometry and motion from `ui.look()` / `ui.motion()`, colors strictly from `Token::*`, closed-form springs, reduced-motion fallbacks, and zero idle wakeups at rest.
+lumen now ships **180 live components across 14 groups** (up from 28) and eight complete apps, completing every item in Batch 2, Batch 3, Batch 4, and Batch 5 plus full CUI-parity collaboration, studio, enterprise, AI, Voice AI, developer-tools, visualization, date, and motion components. Every widget follows the look system: geometry and motion from `ui.look()` / `ui.motion()`, colors strictly from `Token::*`, closed-form springs, reduced-motion fallbacks, and zero idle wakeups at rest.
 
 ## Design bar for every widget
 
@@ -55,5 +55,6 @@ CUI lists 174 component entries (several bundle more than one component) and 11 
 - **Data and devtools:** landed in November 2026: hex viewer, tree table, problems panel, query builder, regex tester, stack trace, blame and coverage views, feature flags and dependency graph.
 - **Overlays and feedback:** landed in November 2026: veil, onboarding checklist, swipe actions and docking panels.
 - **Charts:** landed in November 2026: bubble chart, chart annotations and dot-matrix display.
-- **Voice AI:** recorder, voice note and live session.
+- **Voice AI:** landed in December 2026: voice recorder (`Ui::voice_recorder`), scrubbable voice note (`Ui::voice_note`), and live voice session (`Ui::voice_session`).
+- **Polish & scalability:** landed in December 2026: zero `A11yTree::problems()` and zero icon-glyph leaks across all 222 demos; semantic roles across overlays, inputs, selection, trees, and keyboard-scrubbable charts; `virtual_rows` across `ListView`, `Table`, `LogViewer`, `Terminal`, `DiffViewer`, `Tree`, `TreeTable`, and `ProblemsPanel`; horizontal scrolling in `CodeEditor` and `CodeBlock`; pointer drag-and-drop in `Kanban`, interactive drag/resize in `Gantt`, and canvas panning + keyboard nudging in `NodeEditor`.
 - **Platform:** virtualized lists, accessibility for `lumen-gpui` (IME, overflowing menus and pipelined readback landed in November 2026).

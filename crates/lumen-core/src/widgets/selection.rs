@@ -103,6 +103,17 @@ impl<'u, T: Copy + PartialEq> RadioCard<'u, T> {
         let r_mark = ui.color(Token::AccentForeground);
         let r_bw = lk_cb.border;
 
+        ui.a11y(id, || {
+            let mut a = crate::a11y::A11y::new(crate::a11y::Role::RadioButton)
+                .label(&self.title)
+                .toggled(on)
+                .selected(on)
+                .disabled(self.disabled);
+            if let Some(d) = &self.description {
+                a = a.description(d);
+            }
+            a
+        });
         ui.begin(
             Style { dir: Dir::Row, width: Size::FILL, pad: Sides::all(14.0), gap: 12.0, align: Align::Start, ..Default::default() },
             Some(id),
@@ -252,6 +263,16 @@ impl<'u> Rating<'u> {
                 }
             }
         }
+        if !self.disabled {
+            let (st, set) = ui.a11y_step(id);
+            if st > 0 {
+                *self.value = (*self.value + 1).min(max);
+            } else if st < 0 {
+                *self.value = self.value.saturating_sub(1);
+            } else if let Some(v) = set {
+                *self.value = (v.round().clamp(0.0, max as f64)) as u8;
+            }
+        }
 
         let changed = *self.value != before;
         if changed {
@@ -265,6 +286,13 @@ impl<'u> Rating<'u> {
         let ring = ui.color(Token::FocusRing);
         let rad = ui.look().control.radius[0].max(6.0);
 
+        let cur_rating = *self.value;
+        ui.a11y(id, || {
+            crate::a11y::A11y::new(crate::a11y::Role::Slider)
+                .label(if self.key.is_empty() { "Rating".into() } else { crate::widgets::button::humanize(&self.key) })
+                .numeric(cur_rating as f64, 0.0, max as f64, Some(1.0))
+                .disabled(self.disabled)
+        });
         ui.begin(
             Style { dir: Dir::Row, gap: 2.0, align: Align::Center, ..Default::default() },
             Some(id),
@@ -430,21 +458,30 @@ impl<'u> RangeSlider<'u> {
 
             let step = self.step.unwrap_or(span / 100.0);
             for (tid, focused, is_hi) in [(lo_id, lo_ix.focused, false), (hi_id, hi_ix.focused, true)] {
-                if !focused {
-                    continue;
-                }
-                for (k, m, _) in ui.keys_for(tid) {
-                    let mult = if m.shift { 10.0 } else { 1.0 };
-                    let (lo_bound, hi_bound) = if is_hi { (v_lo, r_max) } else { (r_min, v_hi) };
+                let (a_st, a_set) = ui.a11y_step(tid);
+                if a_st != 0 || a_set.is_some() {
                     let cur = if is_hi { &mut v_hi } else { &mut v_lo };
-                    match k {
-                        Key::ArrowLeft | Key::ArrowDown => *cur -= step * mult,
-                        Key::ArrowRight | Key::ArrowUp => *cur += step * mult,
-                        Key::Home => *cur = lo_bound,
-                        Key::End => *cur = hi_bound,
-                        _ => continue,
+                    if let Some(v) = a_set {
+                        *cur = v as f32;
+                    } else {
+                        *cur += step * a_st.signum() as f32;
                     }
                     jump = true;
+                }
+                if focused {
+                    for (k, m, _) in ui.keys_for(tid) {
+                        let mult = if m.shift { 10.0 } else { 1.0 };
+                        let (lo_bound, hi_bound) = if is_hi { (v_lo, r_max) } else { (r_min, v_hi) };
+                        let cur = if is_hi { &mut v_hi } else { &mut v_lo };
+                        match k {
+                            Key::ArrowLeft | Key::ArrowDown => *cur -= step * mult,
+                            Key::ArrowRight | Key::ArrowUp => *cur += step * mult,
+                            Key::Home => *cur = lo_bound,
+                            Key::End => *cur = hi_bound,
+                            _ => continue,
+                        }
+                        jump = true;
+                    }
                 }
                 if is_hi {
                     v_hi = v_hi.max(v_lo);
@@ -530,6 +567,20 @@ impl<'u> RangeSlider<'u> {
 
         // Hidden zero-hit focus anchors keep `lo_id` and `hi_id` alive in `prev_rects` for Tab navigation.
         let h_row = (lk.thumb + 6.0).max(22.0);
+        let base_lbl = if self.label.is_empty() { "Range" } else { self.label.as_str() };
+        let a_step = self.step.map(|s| s as f64);
+        ui.a11y(lo_id, || {
+            crate::a11y::A11y::new(crate::a11y::Role::Slider)
+                .label(format!("{base_lbl} minimum"))
+                .numeric(v_lo as f64, r_min as f64, v_hi as f64, a_step)
+                .disabled(self.disabled)
+        });
+        ui.a11y(hi_id, || {
+            crate::a11y::A11y::new(crate::a11y::Role::Slider)
+                .label(format!("{base_lbl} maximum"))
+                .numeric(v_hi as f64, v_lo as f64, r_max as f64, a_step)
+                .disabled(self.disabled)
+        });
         ui.begin(Style { dir: Dir::Stack, width: if fill { Size::FILL } else { Size::Fixed(width) }, height: Size::Fixed(h_row), ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
         ui.leaf(Style { width: Size::Fixed(1.0), height: Size::Fixed(1.0), ..Default::default() }, vec2(1.0, 1.0), Some(lo_id), Sense { click: false, drag: false, focusable: true, scroll: false }, CursorIcon::Default, None);
         ui.leaf(Style { width: Size::Fixed(1.0), height: Size::Fixed(1.0), ..Default::default() }, vec2(1.0, 1.0), Some(hi_id), Sense { click: false, drag: false, focusable: true, scroll: false }, CursorIcon::Default, None);

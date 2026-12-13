@@ -3,16 +3,26 @@
 
 use std::f32::consts::PI;
 
+use crate::a11y::{A11y, Role};
 use crate::anim::Ease;
 use crate::input::{CursorIcon, Key};
 use crate::layout::{Align, Dir, Size, Style};
-use crate::math::{vec2, Corners, Rect, Sides};
+use crate::math::{vec2, Corners, Rect, Sides, Vec2};
 use crate::theme::{Elevation, TextRole, Token};
-use crate::ui::{Sense, Ui};
+use crate::ui::{LayerPlace, Sense, Ui};
 use crate::Color;
 
 use super::data::draw_chevron;
 use super::toast::Tone;
+
+#[derive(Default, Clone, Copy)]
+struct KanbanDrag {
+    card: Option<usize>,
+    start: Vec2,
+    grab: Vec2,
+    width: f32,
+    dragging: bool,
+}
 
 /// Column definition for [`Ui::kanban`].
 #[derive(Clone, Debug)]
@@ -97,6 +107,41 @@ impl Ui {
             }
         }
 
+        // Pointer drag-and-drop state: resolves drop on release before laying out.
+        let ptr = self.pointer();
+        let down = self.pointer_down();
+        let mut drag = *self.mem::<KanbanDrag>(id);
+        let target_col = if drag.dragging {
+            ptr.and_then(|p| {
+                (0..cols.len()).find(|&ci| {
+                    self.rect_of(id.with(("col", ci)))
+                        .is_some_and(|r| p.x >= r.min.x - 6.0 && p.x <= r.max.x + 6.0)
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(ci) = drag.card {
+            if ci >= cards.len() {
+                drag = KanbanDrag::default();
+            } else if !down {
+                if drag.dragging {
+                    if let Some(tc) = target_col {
+                        if cards[ci].col != tc {
+                            cards[ci].col = tc;
+                            moved = Some((ci, tc));
+                        }
+                    }
+                }
+                drag = KanbanDrag::default();
+            } else if let Some(p) = ptr {
+                if !drag.dragging && (p - drag.start).length() >= 4.0 {
+                    drag.dragging = true;
+                }
+            }
+        }
+        *self.mem::<KanbanDrag>(id) = drag;
+
         let well_rad = self.look().card.radius;
         let card_rad = (well_rad - 2.0).max(6.0);
 
@@ -104,8 +149,61 @@ impl Ui {
         // the board scrolls sideways instead of breaking words.
         let col_min = self.look().control.text_size[1] * 13.0;
         let (_, sx) = self.scroll_row(("kanban_x", id), Style { width: Size::FILL, align: Align::Stretch, ..Default::default() }, |ui| {
-            ui.kanban_board(id, cols, cards, n_cols, col_min, well_rad, card_rad, &mut moved)
+            ui.kanban_board(id, cols, cards, n_cols, col_min, well_rad, card_rad, &mut moved, &mut drag, target_col)
         });
+        *self.mem::<KanbanDrag>(id) = drag;
+
+        // Floating dragged card preview above the board.
+        if drag.dragging {
+            if let (Some(ci), Some(p)) = (drag.card, ptr) {
+                if let Some(card) = cards.get(ci) {
+                    let at = p - drag.grab - vec2(0.0, 4.0);
+                    let w = drag.width.max(160.0);
+                    let c_bg = self.color(Token::SurfaceRaised);
+                    let c_bd = self.color(Token::Accent);
+                    let shadows = Elevation::Level3.shadows(self.theme.darkness(), self.color(Token::ShadowInk));
+                    let fg_c = self.color(Token::Foreground);
+                    let meta_c = self.color(Token::TextMuted);
+                    let title = card.title.clone();
+                    let tag = card.tag.clone();
+                    let meta = card.meta.clone();
+                    let assignee = card.assignee.clone();
+                    self.layer(LayerPlace::Point(at), vec2(0.0, 0.0), 0.96, None, |ui| {
+                        ui.begin(
+                            Style { dir: Dir::Column, width: Size::Fixed(w), pad: Sides::all(11.0), gap: 8.0, ..Default::default() },
+                            None,
+                            Sense::NONE,
+                            CursorIcon::Grabbing,
+                            false,
+                            Some(Box::new(move |cx, r| {
+                                cx.painter.shadows(r, Corners::all(card_rad), &shadows);
+                                cx.painter.rrect(r, Corners::all(card_rad), c_bg, 1.5, c_bd);
+                            })),
+                        );
+                        if let Some((t_lbl, t_tone)) = tag {
+                            ui.begin(Style { dir: Dir::Row, width: Size::FILL, ..Default::default() }, None, Sense::NONE, CursorIcon::Grabbing, false, None);
+                            ui.badge(t_lbl, t_tone);
+                            ui.end();
+                        }
+                        let st_t = ui.text_style(TextRole::BodyStrong);
+                        ui.text_leaf(title, st_t, fg_c, true, false, Style { width: Size::FILL, ..Default::default() });
+                        if meta.is_some() || assignee.is_some() {
+                            ui.begin(Style { dir: Dir::Row, width: Size::FILL, align: Align::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Grabbing, false, None);
+                            if let Some(m) = meta {
+                                let st_m = ui.text_style(TextRole::Mono);
+                                ui.text_leaf(m, st_m, meta_c, false, false, Style::default());
+                            }
+                            ui.spacer();
+                            if let Some(ini) = assignee {
+                                ui.avatar(&ini, ci, 22.0, None);
+                            }
+                            ui.end();
+                        }
+                        ui.end();
+                    });
+                }
+            }
+        }
         // Keep a card that just moved in view.
         if let Some((ci, _)) = moved {
             if let Some(r) = cards.get(ci).and_then(|c| self.rect_of(id.with(("card", &c.id)))) {
@@ -116,7 +214,19 @@ impl Ui {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn kanban_board(&mut self, id: crate::Id, cols: &[KanbanCol], cards: &mut [KanbanCard], n_cols: usize, col_min: f32, well_rad: f32, card_rad: f32, moved: &mut Option<(usize, usize)>) {
+    fn kanban_board(
+        &mut self,
+        id: crate::Id,
+        cols: &[KanbanCol],
+        cards: &mut [KanbanCard],
+        n_cols: usize,
+        col_min: f32,
+        well_rad: f32,
+        card_rad: f32,
+        moved: &mut Option<(usize, usize)>,
+        drag: &mut KanbanDrag,
+        target_col: Option<usize>,
+    ) {
         let mo = self.motion();
         self.begin(
             Style { dir: Dir::Row, width: Size::FILL, gap: 12.0, align: Align::Stretch, ..Default::default() },
@@ -127,10 +237,14 @@ impl Ui {
             None,
         );
 
+        let dragged_from = if drag.dragging { drag.card.and_then(|ci| cards.get(ci)).map(|c| c.col) } else { None };
         for (col_idx, col_spec) in cols.iter().enumerate() {
+            let col_id = id.with(("col", col_idx));
+            let is_drop = drag.dragging && target_col == Some(col_idx) && dragged_from != Some(col_idx);
+            let drop_t = self.fade(col_id, 0, is_drop, mo.hover_in, mo.hover_out, Ease::Out);
             let count = cards.iter().filter(|c| c.col == col_idx).count();
-            let well_bg = self.color(Token::SurfaceMuted).multiply_alpha(0.55);
-            let well_bd = self.color(Token::BorderSubtle);
+            let well_bg = self.color(Token::SurfaceMuted).multiply_alpha(0.55).mix(self.color(Token::AccentSubtle).multiply_alpha(0.55), drop_t);
+            let well_bd = self.color(Token::BorderSubtle).mix(self.color(Token::Accent), drop_t);
             let dot_c = self.color(col_dot_token(col_spec.tone));
             let hdr_fg = self.color(Token::Foreground);
             let cnt_bg = self.color(Token::Surface);
@@ -145,12 +259,12 @@ impl Ui {
                     gap: 8.0,
                     ..Default::default()
                 },
-                None,
+                Some(col_id),
                 Sense::NONE,
                 CursorIcon::Default,
                 false,
                 Some(Box::new(move |cx, r| {
-                    cx.painter.rrect(r, Corners::all(well_rad), well_bg, 1.0, well_bd);
+                    cx.painter.rrect(r, Corners::all(well_rad), well_bg, 1.0 + 0.5 * drop_t, well_bd);
                 })),
             );
 
@@ -197,12 +311,22 @@ impl Ui {
                 let prev_id = cid.with("mv_l");
                 let next_id = cid.with("mv_r");
 
-                let cix = self.interact(cid, Sense::CLICK, false);
+                let card_sense = Sense { click: true, drag: true, focusable: true, scroll: false };
+                let cix = self.interact(cid, card_sense, false);
                 let can_left = col_idx > 0;
                 let can_right = col_idx + 1 < n_cols;
                 let l_ix = self.interact(prev_id, if can_left { Sense { click: true, drag: false, focusable: false, scroll: false } } else { Sense::NONE }, false);
                 let r_ix = self.interact(next_id, if can_right { Sense { click: true, drag: false, focusable: false, scroll: false } } else { Sense::NONE }, false);
 
+                if cix.press_started && !l_ix.press_started && !r_ix.press_started {
+                    if let Some(p) = cix.pointer {
+                        drag.card = Some(ci);
+                        drag.start = p;
+                        drag.grab = p - cix.rect.min;
+                        drag.width = cix.rect.width();
+                        drag.dragging = false;
+                    }
+                }
                 if can_left && l_ix.clicked {
                     card.col = col_idx - 1;
                     *moved = Some((ci, card.col));
@@ -211,22 +335,28 @@ impl Ui {
                     *moved = Some((ci, card.col));
                 }
 
-                let any_hov = cix.hovered || l_ix.hovered || r_ix.hovered;
+                let is_being_dragged = drag.dragging && drag.card == Some(ci);
+                let any_hov = !drag.dragging && (cix.hovered || l_ix.hovered || r_ix.hovered);
                 let h = self.fade(cid, 0, any_hov, mo.hover_in, mo.hover_out, Ease::Linear);
                 let lift = self.spring(cid, 1, if any_hov { 1.0 } else { 0.0 }, mo.snappy);
                 let (ring_a, ring_gap) = self.focus_anim(&cix);
 
-                let c_bg = self.color(Token::Surface);
-                let c_bd = self.color(Token::BorderSubtle).mix(self.color(Token::BorderStrong), h);
+                let c_bg = if is_being_dragged { self.color(Token::Surface).multiply_alpha(0.35) } else { self.color(Token::Surface) };
+                let c_bd = if is_being_dragged { self.color(Token::Accent).multiply_alpha(0.45) } else { self.color(Token::BorderSubtle).mix(self.color(Token::BorderStrong), h) };
                 let ring_c = self.color(Token::FocusRing);
-                let shadows = Elevation::Level1.shadows(self.theme.darkness(), self.color(Token::ShadowInk));
-                let fg_c = self.color(Token::Foreground);
-                let meta_c = self.color(Token::TextMuted);
+                let shadows = if is_being_dragged { vec![] } else { Elevation::Level1.shadows(self.theme.darkness(), self.color(Token::ShadowInk)) };
+                let fg_c = self.color(Token::Foreground).multiply_alpha(if is_being_dragged { 0.35 } else { 1.0 });
+                let meta_c = self.color(Token::TextMuted).multiply_alpha(if is_being_dragged { 0.35 } else { 1.0 });
                 let btn_hov_l = self.color(Token::Hover).multiply_alpha(if l_ix.hovered { 1.0 } else { 0.0 });
                 let btn_hov_r = self.color(Token::Hover).multiply_alpha(if r_ix.hovered { 1.0 } else { 0.0 });
                 let arrow_l_c = if can_left { self.color(Token::TextSecondary) } else { self.color(Token::TextDisabled).multiply_alpha(0.45) };
                 let arrow_r_c = if can_right { self.color(Token::TextSecondary) } else { self.color(Token::TextDisabled).multiply_alpha(0.45) };
 
+                self.a11y(cid, || {
+                    A11y::new(Role::Button)
+                        .label(format!("{}, {}", card.title, col_spec.title))
+                        .description("Drag or press Left and Right arrows to move across columns.")
+                });
                 self.begin(
                     Style {
                         dir: Dir::Column,
@@ -236,8 +366,8 @@ impl Ui {
                         ..Default::default()
                     },
                     Some(cid),
-                    Sense::CLICK,
-                    CursorIcon::Pointer,
+                    card_sense,
+                    if is_being_dragged { CursorIcon::Grabbing } else { CursorIcon::Grab },
                     false,
                     Some(Box::new(move |cx, r| {
                         let lifted = Rect::from_xywh(r.min.x, r.min.y - lift * 1.0, r.width(), r.height());
@@ -316,6 +446,18 @@ impl Ui {
                 }
 
                 self.end(); // card
+            }
+
+            if is_drop {
+                let ind_c = self.color(Token::Accent).multiply_alpha(drop_t);
+                self.leaf(
+                    Style { width: Size::FILL, ..Default::default() },
+                    vec2(40.0, 3.0),
+                    None,
+                    Sense::NONE,
+                    CursorIcon::Default,
+                    Some(Box::new(move |cx, r| cx.painter.rrect(r, Corners::all(1.5), ind_c, 0.0, Color::TRANSPARENT))),
+                );
             }
 
             self.end(); // column well

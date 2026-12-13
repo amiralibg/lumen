@@ -212,6 +212,7 @@ impl Ui {
         st.open = open;
     }
 
+    /// Whether the popover attached to `anchor` is currently open.
     pub fn is_popover_open(&mut self, anchor: Id) -> bool {
         self.mem::<PopState>(anchor).open
     }

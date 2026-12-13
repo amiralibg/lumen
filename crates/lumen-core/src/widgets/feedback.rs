@@ -123,6 +123,13 @@ impl<'u> Alert<'u> {
         } else {
             Sides { left: 14.0, right: 12.0, top: 12.0, bottom: 12.0 }
         };
+        ui.a11y(inner_id, || {
+            let mut a = crate::a11y::A11y::new(crate::a11y::Role::Alert).label(&self.title);
+            if let Some(d) = &self.description {
+                a = a.description(d);
+            }
+            a
+        });
         ui.begin(
             Style {
                 dir: Dir::Row,
@@ -216,6 +223,7 @@ impl<'u> Alert<'u> {
         if self.open.is_some() {
             let cid = id.with("close");
             let btn_s = if is_open { 1.0 } else { alpha };
+            ui.a11y(cid, || crate::a11y::A11y::new(crate::a11y::Role::Button).label("Dismiss"));
             if ui.field_icon_button(cid, "x", btn_s, is_open) && is_open {
                 dismissed = true;
             }

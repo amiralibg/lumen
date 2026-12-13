@@ -164,7 +164,15 @@ impl PaintCx<'_> {
             let pos = vec2(c.x - g.width / 2.0, c.y - size / 2.0);
             // Snap to the pixel grid so 1.5px strokes stay crisp.
             let pos = vec2(self.painter.snap(pos.x), self.painter.snap(pos.y));
+            let before = self.painter.text_log.as_ref().map_or(0, |l| l.len());
             self.painter.text(self.text, &g, pos, color);
+            if let Some(log) = self.painter.text_log.as_mut() {
+                if log.len() > before {
+                    if let Some(last) = log.last_mut() {
+                        last.icon = Some(name.to_owned());
+                    }
+                }
+            }
         }
     }
 
@@ -1088,8 +1096,20 @@ impl Ui {
             if let Some(rec) = painted.take() {
                 let mut map: FastMap<NodeId, Vec<String>> = FastMap::default();
                 for (n, a, b) in rec {
-                    let texts = log[a..b].iter().filter(|t| t.alpha >= 0.3 && !t.text.trim().is_empty()).map(|t| t.text.trim().to_owned());
-                    map.entry(n).or_default().extend(texts);
+                    for t in &log[a..b] {
+                        if t.alpha < 0.3 {
+                            continue;
+                        }
+                        if let Some(icon) = &t.icon {
+                            self.a11y_icons.entry(n).or_insert_with(|| icon.clone());
+                            continue;
+                        }
+                        let s = t.text.trim();
+                        if s.is_empty() || s.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
+                            continue;
+                        }
+                        map.entry(n).or_default().push(s.to_owned());
+                    }
                 }
                 self.a11y_painted = map;
             }
@@ -2766,6 +2786,9 @@ impl A11yBuild<'_> {
                 }
                 nm.push_str(t);
             }
+        }
+        if let (Some(icon), Sink::Name(s)) = (self.icons.get(&n), sink) {
+            self.icon_names[s].get_or_insert_with(|| crate::widgets::button::humanize(icon));
         }
         for &c in &self.tree.nodes[n].children {
             self.walk(c, here, sink, clip, scroll);

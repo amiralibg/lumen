@@ -11,7 +11,7 @@ use lumen_text::TextStyle;
 use crate::a11y::{A11y, Role};
 use crate::anim::{Ease, SpringParams};
 use crate::color::Color;
-use crate::input::CursorIcon;
+use crate::input::{CursorIcon, Key};
 use crate::layout::{Align, Dir, Size, Style};
 use crate::math::{vec2, Corners, Rect, Vec2};
 use crate::theme::{Elevation, TextRole, Token};
@@ -316,7 +316,8 @@ impl Chart<'_> {
     fn show_inner(&mut self) -> Response {
         let ui = &mut *self.ui;
         let id = ui.make_id(("chart", &self.key));
-        let ix = ui.interact(id, SENSE_HOVER, false);
+        let chart_sense = Sense { click: true, drag: false, focusable: true, scroll: false };
+        let ix = ui.interact(id, chart_sense, false);
         let mo = ui.motion();
         let n = self.labels.len().max(self.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
         let ns = self.series.len();
@@ -385,7 +386,7 @@ impl Chart<'_> {
                 plot.min.x + plot.width() * i as f32 / (n - 1) as f32
             }
         };
-        let hover_idx = ix.pointer.filter(|_| ix.hovered && n > 0).map(|p| {
+        let ptr_idx = ix.pointer.filter(|_| ix.hovered && n > 0).map(|p| {
             let plot = plot_of(ix.rect);
             let mut best = 0;
             let mut bd = f32::MAX;
@@ -398,16 +399,47 @@ impl Chart<'_> {
             }
             best
         });
+        #[derive(Default)]
+        struct ChartKb {
+            idx: Option<usize>,
+            last: usize,
+        }
+        if n > 0 {
+            if ix.focused {
+                for (k, _, _) in ui.keys_for(id) {
+                    let kb = ui.mem::<ChartKb>(id);
+                    match k {
+                        Key::ArrowRight => kb.idx = Some(kb.idx.map_or(0, |i| (i + 1).min(n - 1))),
+                        Key::ArrowLeft => kb.idx = Some(kb.idx.map_or(n - 1, |i| i.saturating_sub(1))),
+                        Key::Home => kb.idx = Some(0),
+                        Key::End => kb.idx = Some(n - 1),
+                        Key::Escape => kb.idx = None,
+                        _ => {}
+                    }
+                }
+            } else {
+                ui.mem::<ChartKb>(id).idx = None;
+            }
+            let (a_st, a_set) = ui.a11y_step(id);
+            if a_st != 0 {
+                let kb = ui.mem::<ChartKb>(id);
+                kb.idx = Some(if a_st > 0 { kb.idx.map_or(0, |i| (i + 1).min(n - 1)) } else { kb.idx.map_or(n - 1, |i| i.saturating_sub(1)) });
+            } else if let Some(v) = a_set {
+                ui.mem::<ChartKb>(id).idx = Some((v.round().clamp(0.0, (n - 1) as f64)) as usize);
+            }
+        }
+        let kb_idx = ui.mem::<ChartKb>(id).idx.map(|i| i.min(n.saturating_sub(1)));
+        let hover_idx = ptr_idx.or(kb_idx);
         let hov_a = ui.fade(id, 90_000, hover_idx.is_some(), mo.hover_in, mo.hover_out, Ease::Linear);
         let last_idx = {
-            #[derive(Default)]
-            struct Last(usize);
-            let l = ui.mem::<Last>(id);
+            let kb = ui.mem::<ChartKb>(id);
             if let Some(h) = hover_idx {
-                l.0 = h;
+                kb.last = h;
             }
-            l.0
+            kb.last.min(n.saturating_sub(1))
         };
+        let (ring_a, ring_gap) = ui.focus_anim(&ix);
+        let ring_c = ui.color(Token::FocusRing);
         let cross_x = ui.spring(id, 90_001, last_idx as f32, mo.snappy);
         // First appearance: lines draw in from the left as the points rise.
         let reveal = ui.anims.spring_from(id, 90_002, 0.0, 1.0, SpringParams::from_response(0.9, 1.0)).clamp(0.0, 1.0);
@@ -459,7 +491,7 @@ impl Chart<'_> {
             Style { width: Size::FILL, ..Default::default() },
             vec2(200.0, self.height),
             Some(id),
-            SENSE_HOVER,
+            chart_sense,
             CursorIcon::Default,
             Some(Box::new(move |cx, r| {
                 let plot = plot_of(r);
@@ -649,7 +681,7 @@ impl Chart<'_> {
                         }
                     }
                 }
-                if hov_a > 0.5 {
+                if hov_a > 0.5 || kb_idx.is_some() {
                     if let Some(i) = hover_idx {
                         let title = labels.get(i).cloned().unwrap_or_else(|| format!("#{}", i + 1));
                         let rows: Vec<(Color, String, String)> = names
@@ -664,6 +696,9 @@ impl Chart<'_> {
                         cx.defer(r, Box::new(move |cx, _| tooltip_panel(cx, vec2(ax, ay), bounds.expand(8.0), &title, &rows, &tip)));
                     }
                 }
+                if ring_a > 0.0 {
+                    cx.defer(r, Box::new(move |cx, rr| cx.focus_ring(rr, 8.0, ring_a, ring_gap, ring_c)));
+                }
             })),
         );
         ui.end();
@@ -673,15 +708,31 @@ impl Chart<'_> {
             ChartKind::Bar => "Bar chart",
             ChartKind::StackedBar => "Stacked bar chart",
         };
-        let label = format!("{kind_name}: {names_a11y}");
+        let label = if names_a11y.is_empty() { kind_name.to_owned() } else { format!("{kind_name}: {names_a11y}") };
+        let active_readout = hover_idx.map(|i| {
+            let lbl = self.labels.get(i).cloned().unwrap_or_else(|| format!("#{}", i + 1));
+            let parts: Vec<String> = self
+                .series
+                .iter()
+                .map(|s| format!("{} {}", s.name, fmt(s.values.get(i).copied().unwrap_or(0.0))))
+                .collect();
+            format!("{lbl}: {}", parts.join(", "))
+        });
         ui.a11y(id, || {
             let mut a = A11y::new(Role::Image).label(label);
+            if let Some(val) = active_readout {
+                a = a.value(val);
+            } else if n > 0 {
+                a = a.value(format!("{n} points, range {} to {}", fmt(lo), fmt(hi)));
+            }
             if !ann_desc.is_empty() {
                 a = a.description(ann_desc.join("; "));
+            } else if n > 0 {
+                a = a.description("Use Left and Right arrows to inspect data points.");
             }
             a
         });
-        Response { id, rect: ix.rect, hovered: ix.hovered, ..Default::default() }
+        Response { id, rect: ix.rect, hovered: ix.hovered, focused: ix.focused, ..Default::default() }
     }
 }
 
@@ -702,6 +753,7 @@ impl Ui {
         self.chart(key, ChartKind::Bar, labels, series)
     }
 
+    /// Build a customizable line, area, or bar chart.
     pub fn chart<'u>(&'u mut self, key: &str, kind: ChartKind, labels: &[&str], series: Vec<Series>) -> Chart<'u> {
         let legend = series.len() > 1;
         Chart {
@@ -780,6 +832,7 @@ impl Ui {
         self.donut_sized(key, parts, 176.0)
     }
 
+    /// A donut chart at an explicit diameter in logical pixels.
     pub fn donut_sized(&mut self, key: &str, parts: &[(&str, f32)], size: f32) -> Response {
         let id = self.make_id(("donut", key));
         let ix = self.interact(id, SENSE_HOVER, false);

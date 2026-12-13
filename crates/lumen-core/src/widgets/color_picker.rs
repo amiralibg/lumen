@@ -194,6 +194,11 @@ impl Ui {
         let shadows = Elevation::Knob.shadows(self.theme.darkness(), self.color(Token::ShadowInk));
         let ring = self.color(Token::FocusRing);
 
+        self.a11y(sv_id, || {
+            crate::a11y::A11y::new(crate::a11y::Role::Slider)
+                .label("Color saturation and brightness")
+                .value(format!("{}% saturation, {}% brightness", (sat * 100.0).round() as i32, (val * 100.0).round() as i32))
+        });
         self.leaf(
             Style { width: Size::FILL, ..Default::default() },
             vec2(panel_w, 140.0),
@@ -240,12 +245,22 @@ impl Ui {
                 hsv_dirty = true;
             }
         }
+        let (hue_step, hue_set) = self.a11y_step(hue_id);
+        if hue_step != 0 {
+            mem.h = (mem.h + hue_step as f32 * 5.0).rem_euclid(360.0);
+            hsv_dirty = true;
+        } else if let Some(v) = hue_set {
+            mem.h = (v as f32).clamp(0.0, 360.0);
+            hsv_dirty = true;
+        }
         let h_hot = hue_ix.hovered || hue_ix.held;
         let h_knob = self.spring(hue_id, 0, if h_hot { 16.0 } else { 14.0 }, if h_hot { mo.bouncy } else { mo.snappy });
         let (h_ra, h_rg) = self.focus_anim(&hue_ix);
         let h_norm = (mem.h / 360.0).clamp(0.0, 1.0);
         let pure_hue = hsv_to_rgb(mem.h, 1.0, 1.0, 1.0);
         let shadows_h = Elevation::Knob.shadows(self.theme.darkness(), self.color(Token::ShadowInk));
+        let h_deg = mem.h.round() as f64;
+        self.a11y(hue_id, || crate::a11y::A11y::new(crate::a11y::Role::Slider).label("Hue").numeric(h_deg, 0.0, 360.0, Some(5.0)));
         self.leaf(
             Style { width: Size::FILL, ..Default::default() },
             vec2(panel_w, 16.0),
@@ -294,6 +309,14 @@ impl Ui {
                     hsv_dirty = true;
                 }
             }
+            let (a_step, a_set) = self.a11y_step(a_id);
+            if a_step != 0 {
+                a_val = (a_val + a_step as f32 * 0.05).clamp(0.0, 1.0);
+                hsv_dirty = true;
+            } else if let Some(v) = a_set {
+                a_val = (v as f32 / 100.0).clamp(0.0, 1.0);
+                hsv_dirty = true;
+            }
             let a_hot = a_ix.hovered || a_ix.held;
             let a_knob = self.spring(a_id, 0, if a_hot { 16.0 } else { 14.0 }, if a_hot { mo.bouncy } else { mo.snappy });
             let (a_ra, a_rg) = self.focus_anim(&a_ix);
@@ -301,6 +324,8 @@ impl Ui {
             let shadows_a = Elevation::Knob.shadows(self.theme.darkness(), self.color(Token::ShadowInk));
             let chk_a = self.color(Token::Surface);
             let chk_b = self.color(Token::Track);
+            let a_pct = (a_val * 100.0).round() as f64;
+            self.a11y(a_id, || crate::a11y::A11y::new(crate::a11y::Role::Slider).label("Opacity").numeric(a_pct, 0.0, 100.0, Some(5.0)));
             self.leaf(
                 Style { width: Size::FILL, ..Default::default() },
                 vec2(panel_w, 16.0),
@@ -358,6 +383,8 @@ impl Ui {
                 let tick = self.spring(sid, 1, if selected { 1.0 } else { 0.0 }, mo.bouncy).max(0.0);
                 let (s_ra, s_rg) = self.focus_anim(&six);
                 let check_c = if sw.luminance() > 0.42 { Color::hex(0x11131C) } else { Color::WHITE };
+                let sw_hex = sw.to_hex();
+                self.a11y(sid, || crate::a11y::A11y::new(crate::a11y::Role::Button).label(format!("Color {sw_hex}")).selected(selected));
                 self.leaf(
                     Style::default(),
                     vec2(26.0, 26.0),
@@ -398,6 +425,9 @@ impl Ui {
         o.accept = Some(|c| c.is_ascii_hexdigit());
         o.max_chars = Some(if alpha { 8 } else { 6 });
         let ed = self.inline_edit(hex_id, &mut mem.hex, o);
+        self.a11y_update(hex_id, |a| {
+            a.label = Some("Hex color".into());
+        });
         mem.hex = mem.hex.to_ascii_uppercase();
         if ed.changed {
             if let Some(parsed) = parse_hex_digits(&mem.hex, alpha, color.a) {

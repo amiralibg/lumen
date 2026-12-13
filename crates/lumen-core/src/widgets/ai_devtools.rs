@@ -282,6 +282,8 @@ impl<'u> PromptComposer<'u> {
         let is_stream = self.streaming;
         let btn_sz = ui.control_metrics(ControlSize::Sm).height.max(28.0);
 
+        let send_lbl = if self.streaming { "Stop generating" } else { "Send message" };
+        ui.a11y(send_id, || crate::a11y::A11y::new(crate::a11y::Role::Button).label(send_lbl).disabled(!can_send));
         ui.leaf(
             Style::default(),
             vec2(btn_sz, btn_sz),
@@ -411,110 +413,122 @@ impl<'u> DiffViewer<'u> {
         ui.text_leaf(format!("-{removed}"), st_stat, rem_c, false, false, Style::default());
         ui.end();
 
-        // Diff lines with old / new line numbers.
+        // Pre-parse line numbers (cheap, allocation-free), then virtualize rows.
+        enum DiffRow<'a> {
+            Hunk(&'a str),
+            Line { raw: &'a str, is_add: bool, is_rem: bool, old: Option<usize>, new: Option<usize> },
+        }
         let mut mono = ui.text_style(TextRole::Mono);
         mono.line_height = 19.0;
         let (mut old_ln, mut new_ln) = (1usize, 1usize);
-        let total_lines = lines.len();
-
-        ui.begin(Style { width: Size::FILL, dir: Dir::Column, pad: Sides::xy(0.0, 4.0), ..Default::default() }, None, Sense::NONE, CursorIcon::Default, true, None);
-        for (idx, &raw) in lines.iter().enumerate() {
+        let mut parsed: Vec<DiffRow<'_>> = Vec::with_capacity(lines.len());
+        for &raw in &lines {
             if raw.starts_with("@@") {
-                // Parse `@@ -old,count +new,count @@` if present.
                 if let Some(rest) = raw.strip_prefix("@@ -") {
-                    let parts: Vec<&str> = rest.split_whitespace().collect();
-                    if let Some(o) = parts.first() {
+                    let mut parts = rest.split_whitespace();
+                    if let Some(o) = parts.next() {
                         old_ln = o.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(old_ln);
                     }
-                    if let Some(n) = parts.get(1).and_then(|s| s.strip_prefix('+')) {
+                    if let Some(n) = parts.next().and_then(|s| s.strip_prefix('+')) {
                         new_ln = n.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(new_ln);
                     }
                 }
-                let hunk_bg = ui.color(Token::InfoSubtle).multiply_alpha(0.45);
-                let hunk_fg = ui.color(Token::InfoStrong);
-                let s = raw.to_owned();
-                let m_cl = mono;
-                ui.leaf(
-                    Style { width: Size::FILL, ..Default::default() },
-                    vec2(240.0, 21.0),
-                    None,
-                    Sense::NONE,
-                    CursorIcon::Default,
-                    Some(Box::new(move |cx, r| {
-                        cx.painter.rect(Rect::from_xywh(r.min.x + 1.0, r.min.y, (r.width() - 2.0).max(0.0), r.height()), hunk_bg);
-                        let g = cx.galley(&s, &m_cl);
-                        cx.painter.text(cx.text, &g, vec2(r.min.x + 12.0, r.min.y + 1.0), hunk_fg);
-                    })),
-                );
+                parsed.push(DiffRow::Hunk(raw));
                 continue;
             }
-
             let is_add = raw.starts_with('+');
             let is_rem = raw.starts_with('-');
-            let (o_str, n_str) = if is_add {
+            let (old, new) = if is_add {
                 let n = new_ln;
                 new_ln += 1;
-                (String::new(), n.to_string())
+                (None, Some(n))
             } else if is_rem {
                 let o = old_ln;
                 old_ln += 1;
-                (o.to_string(), String::new())
+                (Some(o), None)
             } else {
                 let (o, n) = (old_ln, new_ln);
                 old_ln += 1;
                 new_ln += 1;
-                (o.to_string(), n.to_string())
+                (Some(o), Some(n))
             };
-
-            let (row_bg, bar_c, txt_c, ln_c) = if is_add {
-                (
-                    ui.color(Token::SuccessSubtle).multiply_alpha(0.55),
-                    ui.color(Token::Success),
-                    ui.color(Token::SuccessStrong),
-                    ui.color(Token::SuccessStrong).multiply_alpha(0.75),
-                )
-            } else if is_rem {
-                (
-                    ui.color(Token::DangerSubtle).multiply_alpha(0.55),
-                    ui.color(Token::Danger),
-                    ui.color(Token::DangerStrong),
-                    ui.color(Token::DangerStrong).multiply_alpha(0.75),
-                )
-            } else {
-                (Color::TRANSPARENT, Color::TRANSPARENT, ui.color(Token::Foreground), ui.color(Token::TextMuted))
-            };
-
-            let _ = (idx, total_lines);
-            let s = raw.to_owned();
-            let m_cl = mono;
-            ui.leaf(
-                Style { width: Size::FILL, ..Default::default() },
-                vec2(240.0, 21.0),
-                None,
-                Sense::NONE,
-                CursorIcon::Default,
-                Some(Box::new(move |cx, r| {
-                    let inner = Rect::from_xywh(r.min.x + 1.0, r.min.y, (r.width() - 2.0).max(0.0), r.height());
-                    if row_bg.a > 0.0 {
-                        cx.painter.rect(inner, row_bg);
-                        cx.painter.rect(Rect::from_xywh(inner.min.x, inner.min.y, 2.5, inner.height()), bar_c);
-                    }
-                    let y = r.min.y + (r.height() - m_cl.line_height) * 0.5;
-                    if !o_str.is_empty() {
-                        let go = cx.galley(&o_str, &m_cl);
-                        cx.painter.text(cx.text, &go, vec2(r.min.x + 30.0 - go.width, y), ln_c);
-                    }
-                    if !n_str.is_empty() {
-                        let gn = cx.galley(&n_str, &m_cl);
-                        cx.painter.text(cx.text, &gn, vec2(r.min.x + 58.0 - gn.width, y), ln_c);
-                    }
-                    cx.painter.push_clip(Rect::from_xywh(r.min.x + 68.0, r.min.y, (r.width() - 74.0).max(0.0), r.height()));
-                    let gs = cx.galley(&s, &m_cl);
-                    cx.painter.text(cx.text, &gs, vec2(r.min.x + 68.0, y), txt_c);
-                    cx.painter.pop_clip();
-                })),
-            );
+            parsed.push(DiffRow::Line { raw, is_add, is_rem, old, new });
         }
+
+        ui.begin(Style { width: Size::FILL, dir: Dir::Column, pad: Sides::xy(0.0, 4.0), ..Default::default() }, None, Sense::NONE, CursorIcon::Default, true, None);
+        ui.virtual_rows("diff_lines", parsed.len()).estimate(21.0).show(|ui, idx| {
+            match parsed[idx] {
+                DiffRow::Hunk(raw) => {
+                    let hunk_bg = ui.color(Token::InfoSubtle).multiply_alpha(0.45);
+                    let hunk_fg = ui.color(Token::InfoStrong);
+                    let s = raw.to_owned();
+                    let m_cl = mono;
+                    ui.leaf(
+                        Style { width: Size::FILL, ..Default::default() },
+                        vec2(240.0, 21.0),
+                        None,
+                        Sense::NONE,
+                        CursorIcon::Default,
+                        Some(Box::new(move |cx, r| {
+                            cx.painter.rect(Rect::from_xywh(r.min.x + 1.0, r.min.y, (r.width() - 2.0).max(0.0), r.height()), hunk_bg);
+                            let g = cx.galley(&s, &m_cl);
+                            cx.painter.text(cx.text, &g, vec2(r.min.x + 12.0, r.min.y + 1.0), hunk_fg);
+                        })),
+                    );
+                }
+                DiffRow::Line { raw, is_add, is_rem, old, new } => {
+                    let o_str = old.map(|n| n.to_string()).unwrap_or_default();
+                    let n_str = new.map(|n| n.to_string()).unwrap_or_default();
+                    let (row_bg, bar_c, txt_c, ln_c) = if is_add {
+                        (
+                            ui.color(Token::SuccessSubtle).multiply_alpha(0.55),
+                            ui.color(Token::Success),
+                            ui.color(Token::SuccessStrong),
+                            ui.color(Token::SuccessStrong).multiply_alpha(0.75),
+                        )
+                    } else if is_rem {
+                        (
+                            ui.color(Token::DangerSubtle).multiply_alpha(0.55),
+                            ui.color(Token::Danger),
+                            ui.color(Token::DangerStrong),
+                            ui.color(Token::DangerStrong).multiply_alpha(0.75),
+                        )
+                    } else {
+                        (Color::TRANSPARENT, Color::TRANSPARENT, ui.color(Token::Foreground), ui.color(Token::TextMuted))
+                    };
+
+                    let s = raw.to_owned();
+                    let m_cl = mono;
+                    ui.leaf(
+                        Style { width: Size::FILL, ..Default::default() },
+                        vec2(240.0, 21.0),
+                        None,
+                        Sense::NONE,
+                        CursorIcon::Default,
+                        Some(Box::new(move |cx, r| {
+                            let inner = Rect::from_xywh(r.min.x + 1.0, r.min.y, (r.width() - 2.0).max(0.0), r.height());
+                            if row_bg.a > 0.0 {
+                                cx.painter.rect(inner, row_bg);
+                                cx.painter.rect(Rect::from_xywh(inner.min.x, inner.min.y, 2.5, inner.height()), bar_c);
+                            }
+                            let y = r.min.y + (r.height() - m_cl.line_height) * 0.5;
+                            if !o_str.is_empty() {
+                                let go = cx.galley(&o_str, &m_cl);
+                                cx.painter.text(cx.text, &go, vec2(r.min.x + 30.0 - go.width, y), ln_c);
+                            }
+                            if !n_str.is_empty() {
+                                let gn = cx.galley(&n_str, &m_cl);
+                                cx.painter.text(cx.text, &gn, vec2(r.min.x + 58.0 - gn.width, y), ln_c);
+                            }
+                            cx.painter.push_clip(Rect::from_xywh(r.min.x + 68.0, r.min.y, (r.width() - 74.0).max(0.0), r.height()));
+                            let gs = cx.galley(&s, &m_cl);
+                            cx.painter.text(cx.text, &gs, vec2(r.min.x + 68.0, y), txt_c);
+                            cx.painter.pop_clip();
+                        })),
+                    );
+                }
+            }
+        });
         ui.end();
         ui.end();
 

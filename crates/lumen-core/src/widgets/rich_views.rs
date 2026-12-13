@@ -579,12 +579,142 @@ fn render_inline_md(ui: &mut Ui, text: &str, base_role: TextRole, base_col: Colo
 impl Ui {
     /// Roadmap / sprint Gantt timeline with progress bars, milestones and hover tooltips.
     pub fn gantt_chart(&mut self, key: impl std::hash::Hash, columns: &[&str], tasks: &[GanttTask]) -> Response {
+        let mut copy = tasks.to_vec();
+        self.gantt_chart_inner(key, columns, &mut copy, false)
+    }
+
+    /// Interactive Gantt timeline: drag bars horizontally to reschedule
+    /// (`task.start`) and drag left/right bar edges to resize (`task.duration`).
+    pub fn gantt_chart_interactive(&mut self, key: impl std::hash::Hash, columns: &[&str], tasks: &mut [GanttTask]) -> Response {
+        self.gantt_chart_inner(key, columns, tasks, true)
+    }
+
+    fn gantt_chart_inner(&mut self, key: impl std::hash::Hash, columns: &[&str], tasks: &mut [GanttTask], interactive: bool) -> Response {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum DragKind {
+            Move,
+            ResizeLeft,
+            ResizeRight,
+        }
+        #[derive(Default, Clone, Copy)]
+        struct GanttDrag {
+            task: Option<(usize, DragKind)>,
+            start_x: f32,
+            orig_start: f32,
+            orig_dur: f32,
+        }
+
         let id = self.make_id(("gantt", key));
-        let ix = self.interact(id, SENSE_HOVER, false);
+        let sense = if interactive {
+            Sense { click: true, drag: true, focusable: true, scroll: false }
+        } else {
+            SENSE_HOVER
+        };
+        let ix = self.interact(id, sense, false);
         let mo = self.motion();
         let enter = self.anims.spring_from(id, 0, 0.0, 1.0, mo.smooth).clamp(0.0, 1.0);
 
         let n_cols = columns.len().max(1);
+        let ruler_h = 30.0;
+        let row_h = 34.0;
+        let mut changed = false;
+        let mut cursor = CursorIcon::Default;
+
+        if interactive && ix.rect.width() > 40.0 {
+            let r = ix.rect;
+            let left_w = (r.width() * 0.38).clamp(140.0, 224.0);
+            let tl_x0 = r.min.x + left_w;
+            let tl_w = (r.max.x - 12.0 - tl_x0).max(60.0);
+            let hit_bar = |p: Vec2, tasks: &[GanttTask]| -> Option<(usize, DragKind)> {
+                for (ti, t) in tasks.iter().enumerate() {
+                    let ry = r.min.y + ruler_h + 2.0 + ti as f32 * row_h;
+                    let cy = ry + row_h * 0.5;
+                    if (p.y - cy).abs() > 11.0 {
+                        continue;
+                    }
+                    let sx = tl_x0 + (t.start / n_cols as f32) * tl_w;
+                    if t.duration <= 0.01 {
+                        if (p.x - sx).abs() <= 9.0 {
+                            return Some((ti, DragKind::Move));
+                        }
+                    } else {
+                        let bw = ((t.duration / n_cols as f32) * tl_w).max(8.0);
+                        if p.x >= sx - 4.0 && p.x <= sx + bw + 4.0 {
+                            let edge = (bw * 0.25).min(7.0);
+                            let kind = if p.x <= sx + edge {
+                                DragKind::ResizeLeft
+                            } else if p.x >= sx + bw - edge {
+                                DragKind::ResizeRight
+                            } else {
+                                DragKind::Move
+                            };
+                            return Some((ti, kind));
+                        }
+                    }
+                }
+                None
+            };
+
+            if ix.press_started {
+                if let Some(p) = ix.pointer {
+                    if let Some((ti, kind)) = hit_bar(p, tasks) {
+                        *self.mem::<GanttDrag>(id) = GanttDrag {
+                            task: Some((ti, kind)),
+                            start_x: p.x,
+                            orig_start: tasks[ti].start,
+                            orig_dur: tasks[ti].duration,
+                        };
+                    }
+                }
+            }
+            let drag = *self.mem::<GanttDrag>(id);
+            if ix.held {
+                if let (Some((ti, kind)), Some(p)) = (drag.task, ix.pointer) {
+                    if let Some(t) = tasks.get_mut(ti) {
+                        let dx_cols = (p.x - drag.start_x) / tl_w * n_cols as f32;
+                        let snap = |v: f32| (v * 4.0).round() / 4.0;
+                        let max_c = n_cols as f32;
+                        let (ns, nd) = match kind {
+                            DragKind::Move => {
+                                let ns = snap(drag.orig_start + dx_cols).clamp(0.0, (max_c - drag.orig_dur).max(0.0));
+                                (ns, drag.orig_dur)
+                            }
+                            DragKind::ResizeRight => {
+                                let nd = snap(drag.orig_dur + dx_cols).clamp(0.5, (max_c - drag.orig_start).max(0.5));
+                                (drag.orig_start, nd)
+                            }
+                            DragKind::ResizeLeft => {
+                                let end = drag.orig_start + drag.orig_dur;
+                                let ns = snap(drag.orig_start + dx_cols).clamp(0.0, (end - 0.5).max(0.0));
+                                (ns, (end - ns).max(0.5))
+                            }
+                        };
+                        if (ns - t.start).abs() > 1e-3 || (nd - t.duration).abs() > 1e-3 {
+                            t.start = ns;
+                            t.duration = nd;
+                            changed = true;
+                        }
+                        cursor = match kind {
+                            DragKind::Move => CursorIcon::Grabbing,
+                            DragKind::ResizeLeft | DragKind::ResizeRight => CursorIcon::ResizeHorizontal,
+                        };
+                    }
+                }
+            } else {
+                if drag.task.is_some() {
+                    self.mem::<GanttDrag>(id).task = None;
+                }
+                if let Some(p) = ix.pointer.filter(|_| ix.hovered) {
+                    if let Some((_, kind)) = hit_bar(p, tasks) {
+                        cursor = match kind {
+                            DragKind::Move => CursorIcon::Grab,
+                            DragKind::ResizeLeft | DragKind::ResizeRight => CursorIcon::ResizeHorizontal,
+                        };
+                    }
+                }
+            }
+        }
+
         let r_card = self.look().card.radius;
         let top_rad = (r_card - 1.0).max(0.0);
         let card_bg = self.color(Token::Surface);
@@ -595,25 +725,34 @@ impl Ui {
         let fg_c = self.color(Token::Foreground);
         let muted_c = self.color(Token::TextMuted);
         let hov_bg = self.color(Token::Hover);
+        let ring_c = self.color(Token::FocusRing);
+        let (ra, rg) = self.focus_anim(&ix);
         let tip = Tip::new(self);
 
         let task_cols: Vec<Color> = tasks.iter().map(|t| tone_col(self, t.tone)).collect();
         let st_hdr = self.text_style(TextRole::Caption);
         let st_name = self.text_style(TextRole::BodyStrong);
 
-        let ruler_h = 30.0;
-        let row_h = 34.0;
         let total_h = ruler_h + tasks.len() as f32 * row_h + 6.0;
         let cols_vec: Vec<String> = columns.iter().map(|s| (*s).to_owned()).collect();
         let tasks_vec = tasks.to_vec();
         let ptr = ix.pointer.filter(|_| ix.hovered);
+        let n_tasks = tasks.len();
 
+        self.a11y(id, || {
+            let mut a = crate::a11y::A11y::new(crate::a11y::Role::Grid)
+                .label(format!("Gantt timeline, {n_tasks} tasks"));
+            if interactive {
+                a = a.description("Drag bars to reschedule or drag edges to resize.");
+            }
+            a
+        });
         self.leaf(
             Style { width: Size::FILL, ..Default::default() },
             vec2(320.0, total_h),
             Some(id),
-            SENSE_HOVER,
-            CursorIcon::Default,
+            sense,
+            cursor,
             Some(Box::new(move |cx, r| {
                 cx.painter.rrect(r, Corners::all(r_card), card_bg, 1.0, card_bd);
                 let hdr_r = Rect::from_xywh(r.min.x + 1.0, r.min.y + 1.0, (r.width() - 2.0).max(0.0), ruler_h - 1.0);
@@ -667,6 +806,11 @@ impl Ui {
                             let pw = (bar.width() * t.progress).max(4.0);
                             cx.painter.rrect(Rect::from_xywh(bar.min.x, bar.min.y, pw, bar.height()), Corners::all(5.0), col, 0.0, Color::TRANSPARENT);
                         }
+                        if interactive && is_h && bw >= 20.0 {
+                            let handle_c = Color::WHITE.with_alpha(0.65);
+                            cx.painter.rrect(Rect::from_xywh(bar.min.x + 2.5, cy - 4.0, 1.5, 8.0), Corners::all(0.75), handle_c, 0.0, Color::TRANSPARENT);
+                            cx.painter.rrect(Rect::from_xywh(bar.max.x - 4.0, cy - 4.0, 1.5, 8.0), Corners::all(0.75), handle_c, 0.0, Color::TRANSPARENT);
+                        }
                         if let Some(ref own) = t.owner {
                             let g_o = cx.galley(own, &st_hdr);
                             if bar.max.x + 6.0 + g_o.width < r.max.x - 4.0 {
@@ -692,9 +836,12 @@ impl Ui {
                     let bounds = r.expand(12.0);
                     cx.defer(r, Box::new(move |cx, _| tooltip_panel(cx, anchor, bounds, &title, &rows, &tip_cl)));
                 }
+                if ra > 0.0 {
+                    cx.defer(r, Box::new(move |cx, rr| cx.focus_ring(rr, r_card, ra, rg, ring_c)));
+                }
             })),
         );
-        Response { id, rect: ix.rect, hovered: ix.hovered, ..Default::default() }
+        Response { id, rect: ix.rect, hovered: ix.hovered, changed, focused: ix.focused, ..Default::default() }
     }
 
     /// Proportional slice-and-dice area treemap.

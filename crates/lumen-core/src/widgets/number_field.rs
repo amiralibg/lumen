@@ -236,10 +236,10 @@ impl<'u> NumberField<'u> {
         };
 
         ui.begin(Style { width: if fill_w { Size::FILL } else { Size::Hug }, gap: 6.0, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
-        if let Some(l) = self.label.take() {
+        if let Some(l) = self.label.as_deref() {
             let lc = if self.disabled { ui.color(Token::TextDisabled) } else { ui.color(Token::Foreground) };
             let st = ui.text_style(TextRole::Label);
-            let g = ui.galley(&l, &st);
+            let g = ui.galley(l, &st);
             ui.leaf(
                 Style::default(),
                 vec2(g.width.ceil(), g.height),
@@ -309,12 +309,18 @@ impl<'u> NumberField<'u> {
         o.min_w = 36.0;
         o.accept = Some(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | ',' | ' '));
         let ed = ui.inline_edit(edit_id, &mut text, o);
-        let a_label = self.label.clone().or_else(|| self.id_key.clone());
+        let a_label = self
+            .label
+            .clone()
+            .or_else(|| self.id_key.clone())
+            .or_else(|| self.prefix.clone())
+            .or_else(|| self.suffix.clone())
+            .unwrap_or_else(|| "Number".into());
         let (cur, step) = (*self.value, self.step);
         ui.a11y_update(edit_id, |a| {
             a.role = crate::a11y::Role::SpinButton;
             if a.label.is_none() {
-                a.label = a_label;
+                a.label = Some(a_label);
             }
             if min_v.is_finite() && max_v.is_finite() {
                 a.numeric = Some(crate::a11y::Numeric { value: cur, min: min_v, max: max_v, step: Some(step) });

@@ -122,6 +122,7 @@ impl Ui {
         let icon_c = self.color(Token::TextSecondary);
 
         let build = |ui: &mut Ui, out: &mut ListOut| {
+            ui.a11y(inner_id, || crate::a11y::A11y::new(crate::a11y::Role::ListBox));
             ui.begin(
                 Style { width: Size::FILL, gap, ..Default::default() },
                 Some(inner_id),
@@ -161,6 +162,16 @@ impl Ui {
                 let ic = icon_c.mix(fg_hot, if mac { hh } else { 0.0 }).multiply_alpha(enter);
                 let hint_c = muted.mix(fg_hot.multiply_alpha(0.8), if mac { hh } else { 0.0 }).multiply_alpha(enter);
                 let g = ui.galley(&label, &body);
+                ui.a11y(rid, || {
+                    let mut a = crate::a11y::A11y::new(crate::a11y::Role::ListBoxOption)
+                        .label(&label)
+                        .selected(on || hot)
+                        .position(i, rows.len());
+                    if let Some(ref h) = hint {
+                        a = a.description(h);
+                    }
+                    a
+                });
                 ui.begin(
                     Style { dir: Dir::Row, width: Size::FILL, height: Size::Fixed(ch), pad: Sides::xy(8.0, 0.0), gap: 8.0, align: Align::Center, ..Default::default() },
                     Some(rid),
@@ -357,6 +368,11 @@ impl<T: Copy + PartialEq> Combobox<'_, '_, T> {
         o.placeholder = self.placeholder.clone();
         o.disabled = self.disabled;
         let ed = ui.inline_edit(edit_id, &mut query, o);
+        ui.a11y_update(edit_id, |a| {
+            a.role = crate::a11y::Role::ComboBox;
+            a.expanded = Some(open);
+            a.actions.expand = true;
+        });
         let icon_c = ui.color(Token::TextMuted);
         let icon_sz = m.icon;
         ui.leaf(
@@ -603,6 +619,11 @@ impl<T: Copy + PartialEq> MultiSelect<'_, '_, T> {
         o.min_w = 60.0;
         ui.begin(Style { width: Size::FILL, min: vec2(60.0, 0.0), height: Size::Fixed(m.height - 8.0), pad: Sides::xy(8.0, 0.0), align: Align::Center, justify: crate::layout::Justify::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
         let ed = ui.inline_edit(edit_id, &mut query, o);
+        ui.a11y_update(edit_id, |a| {
+            a.role = crate::a11y::Role::ComboBox;
+            a.expanded = Some(open);
+            a.actions.expand = true;
+        });
         ui.end();
         ui.end();
         ui.end();

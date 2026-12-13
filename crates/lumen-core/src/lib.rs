@@ -45,5 +45,6 @@ pub use widgets::{
     ReorderItem, RingSpec, SankeyLink, ScatterPoint, ScatterSeries, ScheduleEvent, ScheduleRule, SchemaField, Series,
     ShortcutHint, SortDir, SpeedDialItem, SuggestionDecision, TableCell, TableCol, TermLine, TermTone, TestCase,
     TestState, TimelineItem, Toast, TocItem, Tone, ToolCall, ToolStatus, TraceSpan, TreeNode, TreemapItem, UndoBarOut,
-    UptimeStatus, Variant, ViewMode, VirtualOut, VirtualRows, WaffleSlice, WorldClock,
+    UptimeStatus, Variant, ViewMode, VirtualOut, VirtualRows, VoiceRecorderOut, VoiceRecorderState, VoiceSessionOut,
+    VoiceSessionPhase, WaffleSlice, WorldClock,
 };

@@ -137,7 +137,12 @@ impl GraphWire {
 #[derive(Default, Clone, Copy)]
 struct NodeDragMem {
     active_node: Option<usize>,
+    selected: Option<usize>,
     grab_offset: Vec2,
+    pan: Vec2,
+    panning: bool,
+    pan_start: Vec2,
+    pan_origin: Vec2,
 }
 
 // ============================================================= CommitGraph
@@ -908,19 +913,30 @@ impl Ui {
             vec2(node_w, hdr_h + 8.0 + rows as f32 * port_h)
         };
 
-        // Drag node repositioning in canvas-local coordinates!
+        // Drag node repositioning + background canvas panning + keyboard nudging.
         if ix.rect.width() > 20.0 {
+            let cur_pan = self.mem::<NodeDragMem>(id).pan;
             if ix.press_started {
                 if let Some(p) = ix.pointer {
-                    let local = p - ix.rect.min;
+                    let local = p - ix.rect.min - cur_pan;
                     let hit = nodes.iter().enumerate().rev().find_map(|(ni, nd)| {
                         let nr = Rect::from_xywh(nd.pos.x, nd.pos.y, node_size(nd).x, node_size(nd).y);
                         nr.contains(local).then_some((ni, local - nd.pos))
                     });
+                    let mem = self.mem::<NodeDragMem>(id);
                     if let Some((ni, off)) = hit {
-                        let mem = self.mem::<NodeDragMem>(id);
                         mem.active_node = Some(ni);
+                        mem.selected = Some(ni);
                         mem.grab_offset = off;
+                        mem.panning = false;
+                    } else if ix.click_count >= 2 {
+                        mem.pan = Vec2::ZERO;
+                        mem.panning = false;
+                    } else {
+                        mem.active_node = None;
+                        mem.panning = true;
+                        mem.pan_start = p;
+                        mem.pan_origin = cur_pan;
                     }
                 }
             }
@@ -929,17 +945,56 @@ impl Ui {
                 if let (Some(ni), Some(p)) = (drag_mem.active_node, ix.pointer) {
                     if let Some(nd) = nodes.get_mut(ni) {
                         let sz = node_size(nd);
-                        let local = p - ix.rect.min - drag_mem.grab_offset;
-                        let nx = local.x.clamp(8.0, (ix.rect.width() - sz.x - 8.0).max(8.0));
-                        let ny = local.y.clamp(8.0, (ix.rect.height() - sz.y - 8.0).max(8.0));
+                        let local = p - ix.rect.min - drag_mem.pan - drag_mem.grab_offset;
+                        let nx = local.x.clamp(8.0 - drag_mem.pan.x, (ix.rect.width() - sz.x - 8.0 - drag_mem.pan.x).max(8.0 - drag_mem.pan.x));
+                        let ny = local.y.clamp(8.0 - drag_mem.pan.y, (ix.rect.height() - sz.y - 8.0 - drag_mem.pan.y).max(8.0 - drag_mem.pan.y));
                         if (nd.pos - vec2(nx, ny)).length() > 0.1 {
                             nd.pos = vec2(nx, ny);
                             changed = true;
                         }
                     }
+                } else if drag_mem.panning {
+                    if let Some(p) = ix.pointer {
+                        self.mem::<NodeDragMem>(id).pan = drag_mem.pan_origin + (p - drag_mem.pan_start);
+                    }
                 }
-            } else if drag_mem.active_node.is_some() {
-                self.mem::<NodeDragMem>(id).active_node = None;
+            } else if drag_mem.active_node.is_some() || drag_mem.panning {
+                let mem = self.mem::<NodeDragMem>(id);
+                mem.active_node = None;
+                mem.panning = false;
+            }
+        }
+        if ix.focused && !nodes.is_empty() {
+            for (k, m, _) in self.keys_for(id) {
+                let step = if m.shift { 24.0 } else { 8.0 };
+                let mem = self.mem::<NodeDragMem>(id);
+                let sel = mem.selected.unwrap_or(0).min(nodes.len() - 1);
+                match k {
+                    Key::ArrowLeft => {
+                        nodes[sel].pos.x -= step;
+                        mem.selected = Some(sel);
+                        changed = true;
+                    }
+                    Key::ArrowRight => {
+                        nodes[sel].pos.x += step;
+                        mem.selected = Some(sel);
+                        changed = true;
+                    }
+                    Key::ArrowUp => {
+                        nodes[sel].pos.y -= step;
+                        mem.selected = Some(sel);
+                        changed = true;
+                    }
+                    Key::ArrowDown => {
+                        nodes[sel].pos.y += step;
+                        mem.selected = Some(sel);
+                        changed = true;
+                    }
+                    Key::Char(']') => mem.selected = Some((sel + 1) % nodes.len()),
+                    Key::Char('[') => mem.selected = Some((sel + nodes.len() - 1) % nodes.len()),
+                    Key::Char('0') => mem.pan = Vec2::ZERO,
+                    _ => {}
+                }
             }
         }
 
@@ -952,6 +1007,8 @@ impl Ui {
         let fg_c = self.color(Token::Foreground);
         let sec_c = self.color(Token::TextSecondary);
         let ink = self.color(Token::ShadowInk);
+        let ring_c = self.color(Token::FocusRing);
+        let (ra, rg) = self.focus_anim(&ix);
 
         let node_tones: Vec<(Color, Color)> = nodes.iter().map(|nd| tone_pair(self, nd.tone)).collect();
         let mut st_title = self.text_style(TextRole::Caption);
@@ -960,23 +1017,39 @@ impl Ui {
 
         let nodes_cl = nodes.to_vec();
         let wires_cl = wires.to_vec();
-        let active_drag = self.mem::<NodeDragMem>(id).active_node;
+        let drag_state = *self.mem::<NodeDragMem>(id);
+        let active_drag = drag_state.active_node;
+        let selected_node = drag_state.selected.filter(|&i| i < nodes.len());
+        let pan = drag_state.pan;
+        let n_nodes = nodes.len();
+        let sel_desc = selected_node.map(|i| format!("Selected {} at {:.0}, {:.0}", nodes[i].title, nodes[i].pos.x, nodes[i].pos.y));
+        self.a11y(id, || {
+            let mut a = crate::a11y::A11y::new(crate::a11y::Role::Group)
+                .label(format!("Node graph, {n_nodes} nodes"))
+                .description("Drag nodes to reposition, drag canvas to pan, arrow keys nudge selected node.");
+            if let Some(v) = sel_desc {
+                a = a.value(v);
+            }
+            a
+        });
 
         self.leaf(
             Style { width: Size::FILL, ..Default::default() },
             vec2(360.0, height.max(200.0)),
             Some(id),
             Sense::DRAG,
-            if active_drag.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab },
+            if active_drag.is_some() || drag_state.panning { CursorIcon::Grabbing } else { CursorIcon::Grab },
             Some(Box::new(move |cx, r| {
                 cx.painter.rrect(r, Corners::all(r_card), canvas_bg, 0.0, Color::TRANSPARENT);
                 cx.painter.push_clip(r.expand(-1.0));
 
-                // Subtle 20px dot grid.
-                let mut gx = r.min.x + 16.0;
-                while gx < r.max.x - 8.0 {
-                    let mut gy = r.min.y + 16.0;
-                    while gy < r.max.y - 8.0 {
+                // Subtle 20px dot grid following pan offset.
+                let ox = pan.x.rem_euclid(20.0);
+                let oy = pan.y.rem_euclid(20.0);
+                let mut gx = r.min.x + ox;
+                while gx < r.max.x - 4.0 {
+                    let mut gy = r.min.y + oy;
+                    while gy < r.max.y - 4.0 {
                         cx.painter.rect(Rect::from_xywh(gx, gy, 1.5, 1.5), dot_c);
                         gy += 20.0;
                     }
@@ -985,8 +1058,8 @@ impl Ui {
 
                 let port_pos = |ni: usize, port: usize, is_out: bool| -> Vec2 {
                     let nd = &nodes_cl[ni];
-                    let x = r.min.x + nd.pos.x + if is_out { node_w } else { 0.0 };
-                    let y = r.min.y + nd.pos.y + hdr_h + 14.0 + port as f32 * port_h;
+                    let x = r.min.x + pan.x + nd.pos.x + if is_out { node_w } else { 0.0 };
+                    let y = r.min.y + pan.y + nd.pos.y + hdr_h + 14.0 + port as f32 * port_h;
                     vec2(x, y)
                 };
 
@@ -1015,9 +1088,9 @@ impl Ui {
                 for (ni, nd) in nodes_cl.iter().enumerate() {
                     let rows = nd.inputs.len().max(nd.outputs.len()).max(1);
                     let nh = hdr_h + 8.0 + rows as f32 * port_h;
-                    let nr = Rect::from_xywh(r.min.x + nd.pos.x, r.min.y + nd.pos.y, node_w, nh);
+                    let nr = Rect::from_xywh(r.min.x + pan.x + nd.pos.x, r.min.y + pan.y + nd.pos.y, node_w, nh);
                     let (sub_bg, strong_c) = node_tones[ni];
-                    let is_act = active_drag == Some(ni);
+                    let is_act = active_drag == Some(ni) || selected_node == Some(ni);
 
                     cx.painter.shadow(
                         nr,
@@ -1048,6 +1121,9 @@ impl Ui {
                 }
                 cx.painter.pop_clip();
                 cx.painter.ring(r, Corners::all(r_card), 1.0, canvas_bd);
+                if ra > 0.0 {
+                    cx.defer(r, Box::new(move |cx, rr| cx.focus_ring(rr, r_card, ra, rg, ring_c)));
+                }
             })),
         );
         Response { id, rect: ix.rect, hovered: ix.hovered, clicked: ix.clicked, changed, focused: ix.focused }
