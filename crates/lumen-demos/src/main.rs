@@ -153,6 +153,9 @@ pub const DEMOS: &[(&str, &str)] = &[
     ("bubble-chart", "Bubble chart"),
     ("chart-annotations", "Chart annotations"),
     ("dot-matrix", "Dot-matrix display"),
+    ("voice-recorder", "Voice recorder"),
+    ("voice-note", "Voice note"),
+    ("voice-session", "Voice session"),
     ("spotlight-card", "Spotlight card"),
     ("editable-text", "Editable text"),
     ("money-field", "Money field"),
@@ -399,6 +402,14 @@ struct State {
     bubble_play: bool,
     bubble_t: f64,
     board_step: usize,
+    vr_state: lumen::VoiceRecorderState,
+    vr_elapsed: f32,
+    vn_playing: bool,
+    vn_progress: f32,
+    vn_speed: f32,
+    vs_phase: lumen::VoiceSessionPhase,
+    vs_muted: bool,
+    gantt_tasks: Vec<GanttTask>,
     heat_sel: Option<Date>,
     fb_path: Vec<String>,
     fb_sel: Option<usize>,
@@ -628,6 +639,20 @@ impl State {
             bubble_play: false,
             bubble_t: 0.0,
             board_step: 0,
+            vr_state: lumen::VoiceRecorderState::Idle,
+            vr_elapsed: 0.0,
+            vn_playing: false,
+            vn_progress: 0.34,
+            vn_speed: 1.0,
+            vs_phase: lumen::VoiceSessionPhase::Idle,
+            vs_muted: false,
+            gantt_tasks: vec![
+                GanttTask::new("Token & OKLab engine", 0.0, 1.8, 1.0).owner("JB").tone(Tone::Success),
+                GanttTask::new("Single-shader wgpu pipeline", 1.0, 2.2, 1.0).owner("LF").tone(Tone::Success),
+                GanttTask::new("Batch 2–4 component suite", 2.4, 2.4, 0.82).owner("PN").tone(Tone::Accent),
+                GanttTask::new("WebGPU docs & posters", 4.0, 1.6, 0.55).owner("AK").tone(Tone::Info),
+                GanttTask::milestone("v0.5 RC freeze", 5.6),
+            ],
             heat_sel: None,
             fb_path: vec!["lumen".into(), "crates".into()],
             fb_sel: Some(1),
@@ -2258,7 +2283,7 @@ fn component(ui: &mut Ui, s: &mut State, demo: &str) {
         ui.toast(Toast::new("v0.4.2 live").success());
     }
 }"#;
-            ui.column().fill_width().max_width(580.0).show(|ui| {
+            ui.column().fill_width().max_width(600.0).show(|ui| {
                 ui.code_block("rollout_rs", snippet)
                     .title("examples/rollout.rs")
                     .language("rust")
@@ -2674,15 +2699,8 @@ fn component(ui: &mut Ui, s: &mut State, demo: &str) {
         }
         "gantt" => {
             let weeks = ["W1", "W2", "W3", "W4", "W5", "W6"];
-            let tasks = [
-                GanttTask::new("Token & OKLab engine", 0.0, 1.8, 1.0).owner("JB").tone(Tone::Success),
-                GanttTask::new("Single-shader wgpu pipeline", 1.0, 2.2, 1.0).owner("LF").tone(Tone::Success),
-                GanttTask::new("Batch 2–4 component suite", 2.4, 2.4, 0.82).owner("PN").tone(Tone::Accent),
-                GanttTask::new("WebGPU docs & posters", 4.0, 1.6, 0.55).owner("AK").tone(Tone::Info),
-                GanttTask::milestone("v0.5 RC freeze", 5.6),
-            ];
             ui.column().fill_width().max_width(620.0).show(|ui| {
-                ui.gantt_chart("q4_roadmap", &weeks, &tasks);
+                ui.gantt_chart_interactive("q4_roadmap", &weeks, &mut s.gantt_tasks);
             });
         }
         "treemap" => {
@@ -3156,6 +3174,44 @@ ui.button("Ship release").primary().icon("rocket");
                     }
                     ui.label("Statuses flip column by column.").muted().small();
                 });
+            });
+        }
+        "voice-recorder" => {
+            const LEVELS: &[f32] = &[0.22, 0.35, 0.58, 0.42, 0.74, 0.90, 0.61, 0.48, 0.82, 0.68, 0.36, 0.54, 0.77, 0.44, 0.30, 0.65, 0.88, 0.52, 0.38, 0.72, 0.60, 0.40, 0.28, 0.50, 0.62, 0.34, 0.25, 0.20];
+            ui.column().fill_width().max_width(440.0).gap(10).show(|ui| {
+                let out = ui.voice_recorder("memo", &mut s.vr_state, &mut s.vr_elapsed, LEVELS).title("Standup voice memo").show();
+                if out.sent {
+                    ui.toast(Toast::new("Voice memo sent").success());
+                    s.vr_state = lumen::VoiceRecorderState::Idle;
+                    s.vr_elapsed = 0.0;
+                }
+            });
+        }
+        "voice-note" => {
+            const PEAKS: &[f32] = &[0.25, 0.42, 0.78, 0.62, 0.90, 0.54, 0.38, 0.84, 0.96, 0.66, 0.48, 0.72, 0.58, 0.34, 0.80, 0.88, 0.64, 0.44, 0.70, 0.52, 0.36, 0.60, 0.42, 0.28];
+            ui.column().fill_width().max_width(440.0).gap(10).show(|ui| {
+                ui.voice_note("reply", PEAKS, &mut s.vn_playing, &mut s.vn_progress, 48.0)
+                    .author("Maya · 09:41")
+                    .speed(&mut s.vn_speed)
+                    .transcript("Canary latency dropped 18% after moving the glyph atlas upload off the main thread. Ready to promote eu-central.")
+                    .show();
+            });
+        }
+        "voice-session" => {
+            ui.column().fill_width().max_width(420.0).gap(10).show(|ui| {
+                let cap = match s.vs_phase {
+                    lumen::VoiceSessionPhase::Idle => "Press Start to begin a live voice session.",
+                    lumen::VoiceSessionPhase::Listening => "“Compare p95 latency across eu-central and us-east.”",
+                    lumen::VoiceSessionPhase::Thinking => "Checking telemetry for the last 60 minutes…",
+                    lumen::VoiceSessionPhase::Speaking => "“eu-central is holding at 4.2 ms while us-east peaked at 11.8 ms.”",
+                };
+                let out = ui.voice_session("live", &mut s.vs_phase, &mut s.vs_muted, 0.68)
+                    .model("lumen-voice-realtime")
+                    .caption(cap)
+                    .show();
+                if out.ended {
+                    ui.toast(Toast::new("Voice session ended").tone(Tone::Info));
+                }
             });
         }
         "wheel-picker" => {

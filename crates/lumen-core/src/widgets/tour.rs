@@ -2,6 +2,7 @@
 //! spotlight around one widget at a time, and explains it in a card next
 //! to it. The spotlight glides from step to step; ← → Enter and Escape work.
 
+use crate::a11y::{A11y, Role};
 use crate::anim::Ease;
 use crate::id::Id;
 use crate::input::{CursorIcon, Key};
@@ -100,6 +101,7 @@ impl Ui {
         // Scrim with a rounded hole: a ring whose inner edge is the hole
         // and whose outer edge is far off-screen. Clicks outside the card
         // are swallowed.
+        self.a11y(id.with("scrim"), || A11y::new(Role::Group));
         self.layer(LayerPlace::Screen, vec2(0.0, 0.0), 1.0, Some(id.with("scrim")), |ui| {
             ui.leaf(
                 Style { width: Size::FILL, height: Size::FILL, ..Default::default() },
@@ -132,10 +134,12 @@ impl Ui {
         let dots_on = self.color(Token::Accent);
         let dots_off = self.color(Token::BorderStrong);
         let dot_x = if reduced { cur as f32 } else { self.spring(id, 6, cur as f32, mo.snappy) };
+        let card_id = id.with("card");
+        self.a11y(card_id, || A11y::new(Role::Dialog).label(&title).description(&body).modal(true));
         self.layer(LayerPlace::Point(at), vec2(0.0, if below { slide } else { -slide }), t, None, |ui| {
             ui.begin(
                 Style { dir: Dir::Column, width: Size::Fixed(card_w), pad: Sides::all(16.0), gap: 8.0, ..Default::default() },
-                Some(id.with("card")),
+                Some(card_id),
                 Sense::HOVER,
                 CursorIcon::Default,
                 false,

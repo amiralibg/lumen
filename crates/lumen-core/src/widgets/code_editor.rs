@@ -25,6 +25,7 @@ const PAD: f32 = 10.0;
 struct CodeMem {
     edit: TextEdit,
     scroll: f32,
+    scroll_x: f32,
     goal_col: Option<usize>,
     last_activity: f64,
     dragging: bool,
@@ -169,12 +170,15 @@ impl<'u> CodeEditor<'u> {
 
         // Pointer: place, drag-select, double click selects a word.
         {
-            let scroll = ui.mem::<CodeMem>(id).scroll;
+            let (scroll, scroll_x) = {
+                let st = ui.mem::<CodeMem>(id);
+                (st.scroll, st.scroll_x)
+            };
             let shift = ui.modifiers().shift;
             let hit = |code: &str, p: crate::Vec2| -> usize {
                 let starts = line_starts(code);
                 let line = (((p.y - text_y0 + scroll) / line_h).floor().max(0.0) as usize).min(starts.len() - 1);
-                let col = ((p.x - text_x0) / adv).round().max(0.0) as usize;
+                let col = ((p.x - text_x0 + scroll_x) / adv).round().max(0.0) as usize;
                 at_col(code, starts[line], col)
             };
             let st = ui.mem::<CodeMem>(id);
@@ -388,13 +392,36 @@ impl<'u> CodeEditor<'u> {
         if let Some(c) = copied {
             ui.set_copied_text(c);
         }
+        for a in ui.a11y_actions(id) {
+            if let crate::a11y::A11yAction::SetValue(v) = a {
+                *code = v;
+                let st = ui.mem::<CodeMem>(id);
+                st.edit.cursor = code.len();
+                st.edit.anchor = code.len();
+                st.last_activity = now;
+            }
+        }
         let changed = *code != old;
 
-        // Scroll: the wheel, and following the caret.
+        // Scroll: the wheel, and following the caret (vertically and horizontally).
         let starts = line_starts(code);
         let content_h = starts.len() as f32 * line_h;
         let max_scroll = (content_h - view_h).max(0.0);
-        let wheel = if max_scroll > 0.0 { ui.take_scroll(id).y } else { 0.0 };
+        let max_cols = starts
+            .iter()
+            .map(|&ls| code[ls..line_end(code, ls)].chars().count())
+            .max()
+            .unwrap_or(0);
+        let view_w = (ix.rect.width() - gutter - 2.0 * PAD).max(40.0);
+        let content_w = max_cols as f32 * adv + PAD;
+        let max_scroll_x = if ix.rect.width() > 1.0 { (content_w - view_w).max(0.0) } else { 0.0 };
+        let wheel_delta = if max_scroll > 0.0 || max_scroll_x > 0.0 { ui.take_scroll(id) } else { vec2(0.0, 0.0) };
+        let shift_wheel = ui.modifiers().shift;
+        let (wheel_x, wheel_y) = if shift_wheel && wheel_delta.x == 0.0 && max_scroll_x > 0.0 {
+            (wheel_delta.y, 0.0)
+        } else {
+            (wheel_delta.x, wheel_delta.y)
+        };
         let (cursor, anchor, marked, last) = {
             let st = ui.mem::<CodeMem>(id);
             st.edit.clamp(code);
@@ -405,8 +432,8 @@ impl<'u> CodeEditor<'u> {
         {
             let moved = changed || ix.press_started || ix.focused && (now - last) < 0.02;
             let st = ui.mem::<CodeMem>(id);
-            if wheel != 0.0 {
-                st.scroll = (st.scroll + wheel).clamp(0.0, max_scroll);
+            if wheel_y != 0.0 {
+                st.scroll = (st.scroll + wheel_y).clamp(0.0, max_scroll);
             } else if moved {
                 let y = caret_line as f32 * line_h;
                 if y < st.scroll {
@@ -416,10 +443,24 @@ impl<'u> CodeEditor<'u> {
                     st.scroll = y + line_h - view_h;
                 }
             }
+            if wheel_x != 0.0 {
+                st.scroll_x = (st.scroll_x + wheel_x).clamp(0.0, max_scroll_x);
+            } else if moved && max_scroll_x > 0.0 {
+                let cx = caret_col as f32 * adv;
+                if cx < st.scroll_x {
+                    st.scroll_x = cx;
+                }
+                if cx + adv > st.scroll_x + view_w {
+                    st.scroll_x = cx + adv - view_w;
+                }
+            }
             st.scroll = st.scroll.clamp(0.0, max_scroll);
+            st.scroll_x = st.scroll_x.clamp(0.0, max_scroll_x);
         }
         let target_scroll = ui.mem::<CodeMem>(id).scroll;
+        let target_scroll_x = ui.mem::<CodeMem>(id).scroll_x;
         let scroll = if reduced { target_scroll } else { ui.spring(id, 1, target_scroll, mo.smooth) };
+        let scroll_x = if reduced { target_scroll_x } else { ui.spring(id, 6, target_scroll_x, mo.smooth) };
         // The current-line band and the caret glide; reduced motion jumps.
         let band_y = if reduced { caret_line as f32 * line_h } else { ui.spring(id, 2, caret_line as f32 * line_h, mo.snappy) };
         let caret_x = if reduced { caret_col as f32 * adv } else { ui.spring(id, 3, caret_col as f32 * adv, mo.snappy) };
@@ -429,10 +470,10 @@ impl<'u> CodeEditor<'u> {
         let (ring_a, ring_gap) = ui.focus_anim(&ix);
 
         if ix.focused {
-            let r = Rect::from_xywh(text_x0 + caret_col as f32 * adv, text_y0 + caret_line as f32 * line_h - scroll, 2.0, line_h);
+            let r = Rect::from_xywh(text_x0 + caret_col as f32 * adv - scroll_x, text_y0 + caret_line as f32 * line_h - scroll, 2.0, line_h);
             let (a, b) = marked.clone().map_or((cursor, cursor), |m| (m.start, m.end));
             let w = (col_of(code, b) as f32 - col_of(code, a) as f32).abs() * adv;
-            let rr = if marked.is_some() { Rect::from_xywh(text_x0 + col_of(code, a) as f32 * adv, r.min.y, w.max(1.0), line_h) } else { r };
+            let rr = if marked.is_some() { Rect::from_xywh(text_x0 + col_of(code, a) as f32 * adv - scroll_x, r.min.y, w.max(1.0), line_h) } else { r };
             ui.report_text_field(TextFieldState { text: code.clone(), cursor, anchor, marked: marked.clone(), rect: rr });
         }
 
@@ -507,14 +548,24 @@ impl<'u> CodeEditor<'u> {
                 let body = Rect::from_xywh(r.min.x + 1.0, r.min.y + 1.0, r.width() - 2.0, r.height() - footer_h - 1.0);
                 let gut = Rect::from_xywh(body.min.x, body.min.y, gutter - 1.0, body.height());
                 cx.painter.rrect(gut, Corners([radius - 1.0, 0.0, 0.0, 0.0]), gutter_fill, 0.0, Color::TRANSPARENT);
-                let x0 = r.min.x + gutter + PAD;
+                let x0 = r.min.x + gutter + PAD - scroll_x;
                 let y0 = r.min.y + PAD - scroll;
                 // Lines show only inside the text viewport, so a half line
                 // appears only while scrolling, never in the padding.
                 let lines_r = Rect::from_xywh(body.min.x, r.min.y + PAD, body.width(), view_h);
+                let code_r = Rect::from_xywh(r.min.x + gutter, lines_r.min.y, (body.max.x - (r.min.x + gutter)).max(0.0), lines_r.height());
                 cx.painter.push_clip(lines_r);
                 // Current line.
                 cx.painter.rect(Rect::from_xywh(body.min.x, y0 + band_y, body.width(), line_h), band);
+                // Gutter numbers (never scroll horizontally).
+                for (k, _, _) in &visible {
+                    let y = y0 + *k as f32 * line_h;
+                    let num = format!("{}", k + 1);
+                    let g = cx.galley(&num, &style);
+                    let nc = if *k == caret_line && focused { num_cur } else { num_c };
+                    cx.painter.text(cx.text, &g, vec2(r.min.x + gutter - PAD - g.width, y), nc);
+                }
+                cx.painter.push_clip(code_r);
                 // Selection.
                 for &(k, a, b, past) in &sel_spans {
                     let w = (b - a) as f32 * adv + if past { adv * 0.6 } else { 0.0 };
@@ -526,13 +577,9 @@ impl<'u> CodeEditor<'u> {
                     let br = Rect::from_xywh(x0 + col as f32 * adv - 1.0, y0 + k as f32 * line_h + 2.0, adv + 2.0, line_h - 4.0);
                     cx.painter.rrect_unsnapped(br, Corners::all(3.0), [Color::TRANSPARENT; 2], 1.0, match_c);
                 }
-                // Gutter numbers and code.
+                // Syntax-colored code tokens.
                 for (k, line, toks) in &visible {
                     let y = y0 + *k as f32 * line_h;
-                    let num = format!("{}", k + 1);
-                    let g = cx.galley(&num, &style);
-                    let nc = if *k == caret_line && focused { num_cur } else { num_c };
-                    cx.painter.text(cx.text, &g, vec2(r.min.x + gutter - PAD - g.width, y), nc);
                     for (range, kind) in toks {
                         let piece = &line[range.clone()];
                         if piece.trim().is_empty() {
@@ -554,6 +601,16 @@ impl<'u> CodeEditor<'u> {
                     cx.painter.rrect_unsnapped(cr, Corners::all(1.0), [caret_c.multiply_alpha(caret_a); 2], 0.0, Color::TRANSPARENT);
                 }
                 cx.painter.pop_clip();
+                cx.painter.pop_clip();
+                if max_scroll_x > 0.5 && code_r.width() > 24.0 {
+                    let track_w = code_r.width() - 8.0;
+                    let ratio = (view_w / (view_w + max_scroll_x)).clamp(0.12, 1.0);
+                    let thumb_w = (track_w * ratio).max(24.0);
+                    let frac = (scroll_x / max_scroll_x).clamp(0.0, 1.0);
+                    let tx = code_r.min.x + 4.0 + frac * (track_w - thumb_w);
+                    let ty = body.max.y - 5.0;
+                    cx.painter.rrect_unsnapped(Rect::from_xywh(tx, ty, thumb_w, 3.0), Corners::all(1.5), [num_c.multiply_alpha(0.45); 2], 0.0, Color::TRANSPARENT);
+                }
                 // Footer: position and language.
                 let fy = r.max.y - footer_h;
                 cx.painter.rect(Rect::from_xywh(r.min.x + 1.0, fy, r.width() - 2.0, 1.0), gutter_fill);
@@ -564,6 +621,9 @@ impl<'u> CodeEditor<'u> {
                 }
             })),
         );
+        let a_label = if self.lang.is_empty() { "Code editor".to_owned() } else { format!("{} code editor", self.lang) };
+        let a_val = code.clone();
+        ui.a11y(id, || crate::a11y::A11y::new(crate::a11y::Role::MultilineTextInput).label(a_label).value(a_val));
         let rect = ui.rect_of(id).unwrap_or(ix.rect);
         Response { id, rect, hovered: ix.hovered, clicked: ix.clicked, changed, focused: ix.focused }
     }

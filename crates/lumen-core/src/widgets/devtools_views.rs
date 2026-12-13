@@ -325,8 +325,10 @@ impl HexViewer<'_, '_> {
                             Rect::from_xywh(r.min.x + hex_x(c) - char_w * 0.5, y, char_w * 3.0, row_h)
                         }
                     };
-                    for i in sel_paint.clone() {
-                        if i / cols >= first && i / cols < last && sel_paint.len() > 1 {
+                    if sel_paint.len() > 1 {
+                        let lo = sel_paint.start.max(first * cols);
+                        let hi = sel_paint.end.min(last * cols);
+                        for i in lo..hi {
                             cx.painter.rect(cell(i, false), sel_c);
                             cx.painter.rect(cell(i, true), sel_c);
                         }
@@ -572,27 +574,30 @@ impl Ui {
         }
         self.end();
 
-        // Rows; ones that just appeared rise in.
+        // Rows; ones that just appeared rise in. Virtualized so large trees stay O(visible).
+        let sel_idx = flat.iter().position(|r| r.row.id == *selected);
+        let reveal = if changed { sel_idx } else { None };
         let seen: BTreeSet<String> = std::mem::take(&mut self.mem::<TreeTableMem>(id).seen);
         let first_show = seen.is_empty();
         let mut now_seen = BTreeSet::new();
-        for (i, r) in flat.iter().enumerate() {
+        self.virtual_rows(("tt_rows", id), flat.len()).estimate(row_h).pin(sel_idx).reveal(reveal).show(|ui, i| {
+            let r = &flat[i];
             let rid = id.with(("row", &r.row.id));
             now_seen.insert(r.row.id.clone());
             let fresh = !first_show && !seen.contains(&r.row.id);
             let enter = if reduced {
                 1.0
             } else if fresh {
-                self.anims.spring_from(rid, 5, 0.0, 1.0, mo.smooth)
+                ui.anims.spring_from(rid, 5, 0.0, 1.0, mo.smooth)
             } else {
-                self.spring(rid, 5, 1.0, mo.smooth)
+                ui.spring(rid, 5, 1.0, mo.smooth)
             };
             let branch = !r.row.children.is_empty();
             let open = expanded.contains(&r.row.id);
-            let turn = if reduced { if open { 1.0 } else { 0.0 } } else { self.spring(rid, 6, if open { 1.0 } else { 0.0 }, mo.snappy) };
+            let turn = if reduced { if open { 1.0 } else { 0.0 } } else { ui.spring(rid, 6, if open { 1.0 } else { 0.0 }, mo.snappy) };
             let is_sel = r.row.id == *selected;
             let enter_c = enter.clamp(0.0, 1.0);
-            self.row().fill_width().layer(enter_c, vec2(0.0, (1.0 - enter_c) * -row_h * 0.4)).show(|ui| {
+            ui.row().fill_width().layer(enter_c, vec2(0.0, (1.0 - enter_c) * -row_h * 0.4)).show(|ui| {
                 ui.begin(Style { dir: Dir::Row, width: Size::FILL, height: Size::Fixed(row_h), pad: Sides::xy(gap, 0.0), gap, align: Align::Center, ..Default::default() }, Some(rid), Sense::CLICK, CursorIcon::Pointer, false, None);
                 // First column: indent, chevron, icon, name.
                 ui.begin(Style { dir: Dir::Row, width: if columns.first().is_some_and(|c| c.1 > 0.0) { Size::Fixed(columns[0].1) } else { Size::FILL }, gap: gap * 0.75, align: Align::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
@@ -638,11 +643,10 @@ impl Ui {
                     a
                 });
             });
-            let _ = i;
-        }
+        });
         self.mem::<TreeTableMem>(id).seen = now_seen;
         self.end();
-        self.a11y(id, || A11y::new(Role::Tree));
+        self.a11y(id, || A11y::new(Role::Tree).label("Tree table"));
         Response { id, rect: self.rect_of(id).unwrap_or_default(), hovered: ix.hovered, clicked: false, changed, focused: ix.focused }
     }
 }
@@ -878,108 +882,132 @@ impl Ui {
                 cx.defer(r, Box::new(move |cx, rr| cx.focus_ring(rr, rad * 0.6, ra, rg, ring)));
             }
         }));
-        let mut row_i = 0usize;
-        let mut any = false;
+        // Flatten visible file headers + problems in a single O(P) pass, then virtualize.
+        enum ProbRow<'a> {
+            File { fi: usize, file: &'a str, count: usize },
+            Item(usize),
+        }
+        let mut by_file: Vec<Vec<usize>> = vec![Vec::new(); files.len()];
+        let file_idx: crate::FastMap<&str, usize> = files.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+        for (i, p) in problems.iter().enumerate() {
+            if shown(p) {
+                if let Some(&fi) = file_idx.get(p.file.as_str()) {
+                    by_file[fi].push(i);
+                }
+            }
+        }
+        let mut prob_rows: Vec<ProbRow<'_>> = Vec::new();
         for (fi, f) in files.iter().enumerate() {
-            let items: Vec<usize> = (0..problems.len()).filter(|i| problems[*i].file == *f && shown(&problems[*i])).collect();
+            let items = &by_file[fi];
             if items.is_empty() {
                 continue;
             }
-            any = true;
-            let gid = id.with(("file", fi));
-            let gix = self.interact(gid, Sense::CLICK, false);
-            let (act, _) = super::key_activate(self, &gix, true);
-            if gix.clicked || act {
-                let m = self.mem::<ProblemsMem>(id);
-                if !m.collapsed.remove(*f) {
-                    m.collapsed.insert(f.to_string());
-                }
-            }
+            prob_rows.push(ProbRow::File { fi, file: *f, count: items.len() });
             let open = !self.mem::<ProblemsMem>(id).collapsed.contains(*f);
-            let turn = if reduced { if open { 1.0 } else { 0.0 } } else { self.spring(gid, 0, if open { 1.0 } else { 0.0 }, mo.snappy) };
-            let hov = self.fade(gid, 1, gix.hovered, mo.hover_in, mo.hover_out, Ease::Linear);
-            let (ga, gg) = self.focus_anim(&gix);
-            let hover_c = self.color(Token::Hover).multiply_alpha(hov);
-            let rr = lk.control.radius[0];
-            let enter = stagger(self, id, row_i);
-            row_i += 1;
-            let (name, dir) = match f.rfind('/') {
-                Some(k) => (&f[k + 1..], &f[..k]),
-                None => (*f, ""),
-            };
-            let csz = st.size;
-            self.row().fill_width().layer(enter, vec2(0.0, (1.0 - enter) * row_h * 0.3)).show(|ui| {
-                ui.begin(
-                    Style { dir: Dir::Row, width: Size::FILL, height: Size::Fixed(row_h), pad: Sides::xy(gap * 0.5, 0.0), gap: gap * 0.75, align: Align::Center, ..Default::default() },
-                    Some(gid),
-                    Sense::CLICK,
-                    CursorIcon::Pointer,
-                    false,
-                    Some(Box::new(move |cx, r| {
-                        cx.painter.rrect(r, Corners::all(rr), hover_c, 0.0, Color::TRANSPARENT);
-                        if ga > 0.0 {
-                            cx.defer(r, Box::new(move |cx, r2| cx.focus_ring(r2, rr, ga, gg, ring)));
-                        }
-                    })),
-                );
-                ui.leaf(Style::default(), vec2(csz, csz), None, Sense::NONE, CursorIcon::Default, Some(Box::new(move |cx, r| {
-                    let c = r.center();
-                    let a = turn * std::f32::consts::FRAC_PI_2;
-                    let k = csz * 0.22;
-                    let rot = |p: Vec2| c + vec2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos());
-                    cx.painter.polyline(&[rot(vec2(-k * 0.5, -k)), rot(vec2(k * 0.5, 0.0)), rot(vec2(-k * 0.5, k))], 1.5, sec);
-                })));
-                let ic = ui.color(Token::TextSecondary);
-                ui.icon_leaf("file-code", st.size + 1.0, ic);
-                let sb = ui.text_style(TextRole::BodyStrong);
-                ui.text_leaf(name.to_owned(), sb, fg, false, false, Style::default());
-                ui.text_leaf(dir.to_owned(), st_c, sec, false, true, Style { width: Size::FILL, ..Default::default() });
-                ui.badge(items.len().to_string(), super::Tone::Neutral);
-                ui.end();
-            });
-            let fname = f.to_string();
-            let n_items = items.len();
-            self.a11y(gid, || A11y::new(Role::Button).label(format!("{fname}, {n_items} problems")).expanded(open));
-            if !open {
-                continue;
-            }
-            for i in items {
-                let p = &problems[i];
-                let pid = id.with(("p", i));
-                let pix = self.interact(pid, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
-                if pix.clicked {
-                    self.mem::<ProblemsMem>(id).selected = Some(i);
-                    self.request_focus(list_id);
-                    opened = Some(i);
+            if open {
+                for &i in items {
+                    prob_rows.push(ProbRow::Item(i));
                 }
-                let sel = self.mem::<ProblemsMem>(id).selected == Some(i);
-                let hov = self.fade(pid, 0, pix.hovered, mo.hover_in, mo.hover_out, Ease::Linear);
-                let on = self.fade(pid, 1, sel, mo.selected, mo.selected, Ease::Out);
-                let fill = self.color(Token::Hover).multiply_alpha(hov * (1.0 - on)).over(self.color(Token::AccentSubtle).multiply_alpha(on));
-                let (tok, icon, sname) = severity_tokens(p.severity);
-                let ic = self.color(tok);
-                let enter = stagger(self, id, row_i);
-                row_i += 1;
-                let rr = lk.control.radius[0];
-                let loc = format!("{} · {}:{}", p.source, p.line, p.col);
-                self.row().fill_width().layer(enter, vec2(0.0, (1.0 - enter) * row_h * 0.3)).show(|ui| {
-                    ui.begin(
-                        Style { dir: Dir::Row, width: Size::FILL, min: vec2(0.0, row_h), pad: Sides { left: gap * 0.5 + csz + gap * 0.75, right: gap * 0.5, top: 3.0, bottom: 3.0 }, gap: gap * 0.75, align: Align::Center, ..Default::default() },
-                        Some(pid),
-                        Sense { click: true, drag: false, focusable: false, scroll: false },
-                        CursorIcon::Pointer,
-                        false,
-                        Some(Box::new(move |cx, r| cx.painter.rrect(r, Corners::all(rr), fill, 0.0, Color::TRANSPARENT))),
-                    );
-                    ui.icon_leaf(icon, st.size + 1.0, ic);
-                    ui.text_leaf(p.message.clone(), st, fg, false, true, Style { width: Size::FILL, min: vec2(60.0, 0.0), ..Default::default() });
-                    ui.text_leaf(loc.clone(), st_c, sec, false, false, Style::default());
-                    ui.end();
-                });
-                let msg = p.message.clone();
-                let desc = format!("{sname}, {} line {}", p.file, p.line);
-                self.a11y(pid, || A11y::new(Role::ListItem).label(msg).description(desc).selected(sel));
             }
+        }
+        let any = !prob_rows.is_empty();
+        let sel_row = self.mem::<ProblemsMem>(id).selected.and_then(|sel_i| {
+            prob_rows.iter().position(|r| matches!(r, ProbRow::Item(i) if *i == sel_i))
+        });
+        if any {
+            let rr = lk.control.radius[0];
+            let csz = st.size;
+            self.virtual_rows(("prob_rows", id), prob_rows.len()).estimate(row_h).pin(sel_row).show(|ui, row_i| {
+                match prob_rows[row_i] {
+                    ProbRow::File { fi, file: f, count: n_items } => {
+                        let gid = id.with(("file", fi));
+                        let gix = ui.interact(gid, Sense::CLICK, false);
+                        let (act, _) = super::key_activate(ui, &gix, true);
+                        if gix.clicked || act {
+                            let m = ui.mem::<ProblemsMem>(id);
+                            if !m.collapsed.remove(f) {
+                                m.collapsed.insert(f.to_string());
+                            }
+                        }
+                        let open = !ui.mem::<ProblemsMem>(id).collapsed.contains(f);
+                        let turn = if reduced { if open { 1.0 } else { 0.0 } } else { ui.spring(gid, 0, if open { 1.0 } else { 0.0 }, mo.snappy) };
+                        let hov = ui.fade(gid, 1, gix.hovered, mo.hover_in, mo.hover_out, Ease::Linear);
+                        let (ga, gg) = ui.focus_anim(&gix);
+                        let hover_c = ui.color(Token::Hover).multiply_alpha(hov);
+                        let enter = stagger(ui, id, row_i);
+                        let (name, dir) = match f.rfind('/') {
+                            Some(k) => (&f[k + 1..], &f[..k]),
+                            None => (f, ""),
+                        };
+                        ui.row().fill_width().layer(enter, vec2(0.0, (1.0 - enter) * row_h * 0.3)).show(|ui| {
+                            ui.begin(
+                                Style { dir: Dir::Row, width: Size::FILL, height: Size::Fixed(row_h), pad: Sides::xy(gap * 0.5, 0.0), gap: gap * 0.75, align: Align::Center, ..Default::default() },
+                                Some(gid),
+                                Sense::CLICK,
+                                CursorIcon::Pointer,
+                                false,
+                                Some(Box::new(move |cx, r| {
+                                    cx.painter.rrect(r, Corners::all(rr), hover_c, 0.0, Color::TRANSPARENT);
+                                    if ga > 0.0 {
+                                        cx.defer(r, Box::new(move |cx, r2| cx.focus_ring(r2, rr, ga, gg, ring)));
+                                    }
+                                })),
+                            );
+                            ui.leaf(Style::default(), vec2(csz, csz), None, Sense::NONE, CursorIcon::Default, Some(Box::new(move |cx, r| {
+                                let c = r.center();
+                                let a = turn * std::f32::consts::FRAC_PI_2;
+                                let k = csz * 0.22;
+                                let rot = |p: Vec2| c + vec2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos());
+                                cx.painter.polyline(&[rot(vec2(-k * 0.5, -k)), rot(vec2(k * 0.5, 0.0)), rot(vec2(-k * 0.5, k))], 1.5, sec);
+                            })));
+                            let ic = ui.color(Token::TextSecondary);
+                            ui.icon_leaf("file-code", st.size + 1.0, ic);
+                            let sb = ui.text_style(TextRole::BodyStrong);
+                            ui.text_leaf(name.to_owned(), sb, fg, false, false, Style::default());
+                            ui.text_leaf(dir.to_owned(), st_c, sec, false, true, Style { width: Size::FILL, ..Default::default() });
+                            ui.badge(n_items.to_string(), super::Tone::Neutral);
+                            ui.end();
+                        });
+                        let fname = f.to_string();
+                        ui.a11y(gid, || A11y::new(Role::Button).label(format!("{fname}, {n_items} problems")).expanded(open));
+                    }
+                    ProbRow::Item(i) => {
+                        let p = &problems[i];
+                        let pid = id.with(("p", i));
+                        let pix = ui.interact(pid, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
+                        if pix.clicked {
+                            ui.mem::<ProblemsMem>(id).selected = Some(i);
+                            ui.request_focus(list_id);
+                            opened = Some(i);
+                        }
+                        let sel = ui.mem::<ProblemsMem>(id).selected == Some(i);
+                        let hov = ui.fade(pid, 0, pix.hovered, mo.hover_in, mo.hover_out, Ease::Linear);
+                        let on = ui.fade(pid, 1, sel, mo.selected, mo.selected, Ease::Out);
+                        let fill = ui.color(Token::Hover).multiply_alpha(hov * (1.0 - on)).over(ui.color(Token::AccentSubtle).multiply_alpha(on));
+                        let (tok, icon, sname) = severity_tokens(p.severity);
+                        let ic = ui.color(tok);
+                        let enter = stagger(ui, id, row_i);
+                        let loc = format!("{} · {}:{}", p.source, p.line, p.col);
+                        ui.row().fill_width().layer(enter, vec2(0.0, (1.0 - enter) * row_h * 0.3)).show(|ui| {
+                            ui.begin(
+                                Style { dir: Dir::Row, width: Size::FILL, min: vec2(0.0, row_h), pad: Sides { left: gap * 0.5 + csz + gap * 0.75, right: gap * 0.5, top: 3.0, bottom: 3.0 }, gap: gap * 0.75, align: Align::Center, ..Default::default() },
+                                Some(pid),
+                                Sense { click: true, drag: false, focusable: false, scroll: false },
+                                CursorIcon::Pointer,
+                                false,
+                                Some(Box::new(move |cx, r| cx.painter.rrect(r, Corners::all(rr), fill, 0.0, Color::TRANSPARENT))),
+                            );
+                            ui.icon_leaf(icon, st.size + 1.0, ic);
+                            ui.text_leaf(p.message.clone(), st, fg, false, true, Style { width: Size::FILL, min: vec2(60.0, 0.0), ..Default::default() });
+                            ui.text_leaf(loc.clone(), st_c, sec, false, false, Style::default());
+                            ui.end();
+                        });
+                        let msg = p.message.clone();
+                        let desc = format!("{sname}, {} line {}", p.file, p.line);
+                        ui.a11y(pid, || A11y::new(Role::ListItem).label(msg).description(desc).selected(sel));
+                    }
+                }
+            });
         }
         if !any {
             let ok = self.color(Token::Success);

@@ -143,6 +143,7 @@ impl<'u> Checkbox<'u> {
 show_on_drop!(Checkbox);
 
 impl Ui {
+    /// A checkbox toggled by click or Space; supports `.indeterminate(true)` and `.description(...)`.
     pub fn checkbox<'u>(&'u mut self, label: impl Into<String>, value: &'u mut bool) -> Checkbox<'u> {
         Checkbox { ui: self, label: label.into(), value, indeterminate: false, description: None, disabled: false, shown: false }
     }

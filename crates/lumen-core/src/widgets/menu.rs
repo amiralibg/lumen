@@ -158,11 +158,13 @@ impl Ui {
         self.menu = prev;
     }
 
+    /// An entry inside [`Ui::menu`] or [`Ui::context_menu`].
     pub fn menu_item(&mut self, icon: &str, label: impl Into<String>) -> MenuItem<'_> {
         let icon = (!icon.is_empty()).then(|| icon.to_owned());
         MenuItem { ui: self, icon, label: label.into(), shortcut: None, danger: false, disabled: false, checked: None, shown: false }
     }
 
+    /// A horizontal divider line between menu groups.
     pub fn menu_separator(&mut self) {
         let c = self.color(Token::BorderSubtle);
         self.leaf(

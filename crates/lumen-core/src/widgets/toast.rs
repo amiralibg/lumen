@@ -129,6 +129,17 @@ impl Ui {
                 let fill_a = fill.multiply_alpha(a);
                 let border_a = border.multiply_alpha(a);
                 let shadows: Vec<_> = shadows.into_iter().map(|mut s| { s.color = s.color.multiply_alpha(a * 0.8); s }).collect();
+                let toast_role = match t.tone {
+                    Tone::Danger | Tone::Warning => crate::a11y::Role::Alert,
+                    _ => crate::a11y::Role::Status,
+                };
+                ui.a11y(id, || {
+                    let mut a = crate::a11y::A11y::new(toast_role).label(&t.title);
+                    if let Some(d) = &t.description {
+                        a = a.description(d);
+                    }
+                    a
+                });
                 ui.begin(
                     Style { dir: Dir::Row, width: Size::Fixed(340.0), pad: Sides::all(14.0), gap: 12.0, align: Align::Start, ..Default::default() },
                     Some(id),
@@ -164,6 +175,7 @@ impl Ui {
                 let hc = ui.fade(cid, 0, cix.hovered, 0.0, 0.1, crate::anim::Ease::Linear);
                 let xc = ui.color(Token::TextMuted).mix(ui.color(Token::Foreground), hc).multiply_alpha(a);
                 let hov = ui.color(Token::Hover).multiply_alpha(hc * a);
+                ui.a11y(cid, || crate::a11y::A11y::new(crate::a11y::Role::Button).label("Dismiss"));
                 ui.leaf(Style::default(), vec2(20.0, 20.0), Some(cid), Sense::CLICK, CursorIcon::Pointer, Some(Box::new(move |cx, r| {
                     let r = r.translate(vec2(x, 0.0));
                     cx.painter.rrect_unsnapped(r, Corners::all(5.0), [hov; 2], 0.0, Color::TRANSPARENT);

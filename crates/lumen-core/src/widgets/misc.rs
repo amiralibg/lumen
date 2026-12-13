@@ -1,5 +1,6 @@
 //! Radio buttons, progress, spinner and badges.
 
+use crate::a11y::{A11y, Role};
 use crate::anim::Ease;
 use crate::input::{CursorIcon, Key};
 use crate::layout::{Align, Dir, Justify, Size, Style};
@@ -62,6 +63,7 @@ impl Ui {
         if !label.is_empty() {
             self.text_leaf(label, body, fg, false, true, Style::default());
         }
+        self.a11y(id, || A11y::new(Role::RadioButton).label(label).toggled(on).selected(on));
         self.end();
         Response { id, rect: ix.rect, hovered: ix.hovered, clicked: act, changed, focused: ix.focused }
     }
@@ -74,10 +76,17 @@ impl Ui {
         let track = self.color(Token::Track).multiply_alpha(0.7);
         let fill = self.color(Token::Accent);
         let time = self.time() as f32;
-        if v.is_none() {
+        let reduced = self.reduced_motion();
+        if v.is_none() && !reduced {
             self.request_repaint_after(0.0);
         }
-        let reduced = self.reduced_motion();
+        self.a11y(id, || {
+            let mut a = A11y::new(Role::ProgressIndicator);
+            if let Some(val) = value {
+                a = a.numeric(val.clamp(0.0, 1.0) as f64 * 100.0, 0.0, 100.0, None);
+            }
+            a
+        });
         self.leaf(
             Style { width: Size::FILL, ..Default::default() },
             vec2(120.0, 6.0),
@@ -112,7 +121,10 @@ impl Ui {
         let c = self.color(Token::Accent);
         let track = self.color(Token::Track).multiply_alpha(0.6);
         let t = self.time() as f32;
-        self.request_repaint_after(0.0);
+        let reduced = self.reduced_motion();
+        if !reduced {
+            self.request_repaint_after(0.0);
+        }
         self.leaf(
             Style::default(),
             vec2(size, size),
@@ -123,8 +135,8 @@ impl Ui {
                 let w = (size / 8.0).max(2.0);
                 let (ro, ri) = (size / 2.0, size / 2.0 - w);
                 cx.painter.arc_band(r.center(), ri, ro, 0.0, std::f32::consts::TAU, track);
-                let a = t * 5.0;
-                let len = 1.2 + 0.9 * (t * 2.3).sin();
+                let a = if reduced { 0.8 } else { t * 5.0 };
+                let len = if reduced { 1.8 } else { 1.2 + 0.9 * (t * 2.3).sin() };
                 cx.painter.arc_band(r.center(), ri, ro, a, a + len, c);
             })),
         );

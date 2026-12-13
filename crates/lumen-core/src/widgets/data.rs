@@ -351,6 +351,7 @@ impl<'u, 'a> Accordion<'u, 'a> {
                 )
             };
 
+            ui.a11y(hdr_id, || crate::a11y::A11y::new(crate::a11y::Role::Button).label(item.title).expanded(is_open));
             ui.begin(
                 Style {
                     dir: Dir::Row,
@@ -1096,28 +1097,8 @@ impl<'u, 'a> Tree<'u, 'a> {
             }
         }
 
-        // Pre-interact rows (non-focusable so the tree itself is one clean Tab stop).
-        let mut row_ixs = Vec::with_capacity(rows.len());
-        for r in &rows {
-            let rid = id.with(("node", &r.node.id));
-            let rix = ui.interact(rid, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
-            if rix.clicked {
-                ui.request_focus(id);
-                if *selected != r.node.id {
-                    *selected = r.node.id.clone();
-                    changed = true;
-                }
-                if r.node.is_branch() {
-                    if !expanded.remove(&r.node.id) {
-                        expanded.insert(r.node.id.clone());
-                    }
-                    changed = true;
-                }
-            }
-            row_ixs.push((rid, rix));
-        }
-
         let sel_idx = rows.iter().position(|r| r.node.id == *selected);
+        let reveal = if changed { sel_idx } else { None };
         let row_h = 30.0;
         let row_gap = 2.0;
         let pad_v = 8.0;
@@ -1132,12 +1113,13 @@ impl<'u, 'a> Tree<'u, 'a> {
         let pill_bar = ui.color(Token::Accent);
         let ring_c = ui.color(Token::FocusRing);
 
+        let tree_label = if key.is_empty() { "Tree".to_owned() } else { super::button::humanize(&key) };
+        ui.a11y(id, || crate::a11y::A11y::new(crate::a11y::Role::Tree).label(tree_label));
         ui.begin(
             Style {
                 width: Size::FILL,
                 dir: Dir::Column,
                 pad: Sides::xy(8.0, pad_v),
-                gap: row_gap,
                 ..Default::default()
             },
             Some(id),
@@ -1158,13 +1140,20 @@ impl<'u, 'a> Tree<'u, 'a> {
             })),
         );
 
-        for (i, r) in rows.iter().enumerate() {
-            let (rid, rix) = &row_ixs[i];
+        let mut clicked_row: Option<(String, bool)> = None;
+        let total_rows = rows.len();
+        ui.virtual_rows(("tree_rows", id), total_rows).estimate(row_h).gap(row_gap).pin(sel_idx).reveal(reveal).show(|ui, i| {
+            let r = &rows[i];
+            let rid = id.with(("node", &r.node.id));
+            let rix = ui.interact(rid, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
+            if rix.clicked {
+                clicked_row = Some((r.node.id.clone(), r.node.is_branch()));
+            }
             let is_sel = r.node.id == *selected;
             let is_open = r.node.is_branch() && expanded.contains(&r.node.id);
             let chev_target = if is_open { 1.0 } else { 0.0 };
-            let chev_t = ui.anims.spring_from(*rid, 0, chev_target, chev_target, mo.snappy);
-            let h = ui.fade(*rid, 1, rix.hovered && !is_sel, mo.hover_in, mo.hover_out, Ease::Linear);
+            let chev_t = ui.anims.spring_from(rid, 0, chev_target, chev_target, mo.snappy);
+            let h = ui.fade(rid, 1, rix.hovered && !is_sel, mo.hover_in, mo.hover_out, Ease::Linear);
 
             let hov_c = ui.color(Token::Hover).multiply_alpha(h);
             let guide_c = ui.color(Token::BorderSubtle);
@@ -1181,6 +1170,19 @@ impl<'u, 'a> Tree<'u, 'a> {
             let depth = r.depth;
             let indent = depth as f32 * 16.0;
 
+            ui.a11y(rid, || {
+                let mut a = crate::a11y::A11y::new(crate::a11y::Role::TreeItem)
+                    .label(&r.node.label)
+                    .selected(is_sel)
+                    .position(i, total_rows);
+                if r.node.is_branch() {
+                    a = a.expanded(is_open);
+                }
+                if let Some(meta) = &r.node.meta {
+                    a = a.description(meta);
+                }
+                a
+            });
             ui.begin(
                 Style {
                     dir: Dir::Row,
@@ -1191,7 +1193,7 @@ impl<'u, 'a> Tree<'u, 'a> {
                     align: Align::Center,
                     ..Default::default()
                 },
-                Some(*rid),
+                Some(rid),
                 Sense { click: true, drag: false, focusable: false, scroll: false },
                 CursorIcon::Pointer,
                 false,
@@ -1234,9 +1236,22 @@ impl<'u, 'a> Tree<'u, 'a> {
             }
 
             ui.end();
-        }
+        });
 
         ui.end();
+        if let Some((cid, is_branch)) = clicked_row {
+            ui.request_focus(id);
+            if *selected != cid {
+                *selected = cid.clone();
+                changed = true;
+            }
+            if is_branch {
+                if !expanded.remove(&cid) {
+                    expanded.insert(cid);
+                }
+                changed = true;
+            }
+        }
         let rect = ui.rect_of(id).unwrap_or(ix.rect);
         Response { id, rect, hovered: ix.hovered, clicked: changed, changed, focused: ix.focused }
     }

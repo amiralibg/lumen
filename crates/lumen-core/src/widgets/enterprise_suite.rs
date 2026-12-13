@@ -602,6 +602,7 @@ impl Ui {
         let m_ix = self.interact(m_id, Sense::CLICK, false);
         self.begin(Style::default(), Some(m_id), Sense::CLICK, CursorIcon::Pointer, false, None);
         self.badge(method.label(), method.tone());
+        self.a11y(m_id, || crate::a11y::A11y::new(crate::a11y::Role::Button).label(format!("HTTP method {}", method.label())));
         self.end();
         if m_ix.clicked {
             let pos = HttpMethod::ALL.iter().position(|x| *x == *method).unwrap_or(0);
@@ -611,6 +612,11 @@ impl Ui {
         let mut opts = EditOpts::new(self);
         opts.style = self.text_style(TextRole::Mono);
         let _ = self.inline_edit(edit_id, url, opts);
+        self.a11y_update(edit_id, |a| {
+            if a.label.is_none() {
+                a.label = Some("Request URL".into());
+            }
+        });
         self.end();
 
         let sent = self.scope("send_req", |ui| ui.button("Send").primary().icon("send").clicked());

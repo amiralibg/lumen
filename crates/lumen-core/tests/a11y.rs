@@ -268,3 +268,96 @@ fn select_tabs_menu_dialog_list() {
     assert_eq!(h.s.sel, Some(3));
     assert_eq!(h.tree().find(Role::ListBoxOption, "Message 3").unwrap().info.selected, Some(true));
 }
+
+#[test]
+fn upgraded_widgets_roles_no_icon_leaks_and_reduced_motion() {
+    let mut ui = Ui::new();
+    ui.set_accessibility(true);
+    ui.set_reduced_motion(true);
+
+    let mut radio = 0u8;
+    let mut card_plan = 0u8;
+    let mut rating = 3u8;
+    let mut range = (20.0f32, 70.0f32);
+    let mut count = 4.0f64;
+    let mut acc_open: Option<usize> = Some(0);
+    let mut sheet_open = true;
+    let mut alert_open = true;
+    let mut code = String::from("fn main() { println!(\"a very long line that should scroll horizontally when narrow\"); }");
+    let mut tree_exp = std::collections::BTreeSet::from(["src".to_owned()]);
+    let mut tree_sel = "lib.rs".to_owned();
+    let tree_nodes = vec![TreeNode::branch("src", "src", vec![TreeNode::leaf("lib.rs", "lib.rs")])];
+
+    let mut run = |ui: &mut Ui, t: f64, evs: Vec<Event>| {
+        let input = RawInput { screen_size: vec2(720.0, 800.0), time: t, events: evs, ..Default::default() };
+        ui.run(input, |ui| {
+            ui.column().pad(12.0).gap(8.0).show(|ui| {
+                ui.radio(&mut radio, 0, "Free");
+                ui.radio(&mut radio, 1, "Pro");
+                ui.radio_card(&mut card_plan, 0, "Starter").icon("zap").show();
+                ui.rating("release", &mut rating).show();
+                ui.range_slider("Budget", &mut range, 0.0..=100.0).step(5.0).show();
+                ui.number_field(&mut count).range(0.0..=10.0).label("Replicas").show();
+                ui.accordion("faq", &mut acc_open)
+                    .item("Zero-copy", |ui| {
+                        ui.label("Direct to GPU").show();
+                    })
+                    .show();
+                ui.tree("files", &tree_nodes, &mut tree_exp, &mut tree_sel).show();
+                ui.alert("Maintenance").description("Upgrades at 02:00 UTC").dismissible(&mut alert_open).show();
+                ui.code_editor("ed", &mut code).lang("rust").rows(4).show();
+                ui.progress(None);
+                ui.spinner(16.0);
+            });
+            ui.sheet("details", &mut sheet_open).title("Runner details").show(|ui| {
+                ui.label("Online").show();
+            });
+        })
+    };
+
+    let mut out = run(&mut ui, 1.0, vec![]);
+    for i in 2..=60 {
+        out = run(&mut ui, 1.0 + i as f64 / 60.0, vec![]);
+    }
+    // Reduced motion: indeterminate progress + spinner must settle with no forced repaint.
+    assert!(out.repaint_after.is_none(), "expected zero idle wakeups under reduced motion, got {:?}", out.repaint_after);
+
+    let tree = out.a11y.as_ref().unwrap();
+    // No raw Lucide PUA codepoints anywhere in accessible names.
+    for n in &tree.nodes {
+        if let Some(l) = &n.info.label {
+            assert!(!l.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)), "icon PUA codepoint leaked into label: {l:?}");
+        }
+    }
+    assert!(tree.problems().is_empty(), "unnamed controls: {:?}\n{}", tree.problems(), tree.dump());
+
+    assert_eq!(tree.find(Role::RadioButton, "Free").unwrap().info.toggled, Some(Toggled::True));
+    assert_eq!(tree.find(Role::RadioButton, "Starter").unwrap().info.toggled, Some(Toggled::True));
+    assert_eq!(tree.find(Role::Slider, "Release").unwrap().info.numeric.map(|n| n.value), Some(3.0));
+    assert_eq!(tree.find(Role::Slider, "Budget minimum").unwrap().info.numeric.map(|n| n.value), Some(20.0));
+    assert_eq!(tree.find(Role::Slider, "Budget maximum").unwrap().info.numeric.map(|n| n.value), Some(70.0));
+    assert_eq!(tree.find(Role::SpinButton, "Replicas").unwrap().info.numeric.map(|n| n.value), Some(4.0));
+    assert_eq!(tree.find(Role::Button, "Zero-copy").unwrap().info.expanded, Some(true));
+    assert!(tree.find(Role::Tree, "Files").is_some());
+    assert_eq!(tree.find(Role::TreeItem, "src").unwrap().info.expanded, Some(true));
+    assert!(tree.find(Role::Alert, "Maintenance").is_some());
+    assert!(tree.find(Role::Dialog, "Runner details").unwrap().info.modal);
+    assert!(tree.find(Role::MultilineTextInput, "rust code editor").is_some());
+
+    // Screen reader actions drive Rating, RangeSlider, and CodeEditor.
+    let rating_id = tree.find(Role::Slider, "Release").unwrap().id;
+    let hi_id = tree.find(Role::Slider, "Budget maximum").unwrap().id;
+    let ed_id = tree.find(Role::MultilineTextInput, "rust code editor").unwrap().id;
+    let _ = run(
+        &mut ui,
+        3.0,
+        vec![
+            Event::A11y { target: Id(rating_id), action: A11yAction::Increment },
+            Event::A11y { target: Id(hi_id), action: A11yAction::Increment },
+            Event::A11y { target: Id(ed_id), action: A11yAction::SetValue("fn ok() {}".into()) },
+        ],
+    );
+    assert_eq!(rating, 4);
+    assert_eq!(range.1, 75.0);
+    assert_eq!(code, "fn ok() {}");
+}

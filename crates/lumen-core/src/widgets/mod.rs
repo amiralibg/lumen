@@ -67,15 +67,18 @@ pub mod devtools_views;
 pub mod devtools_tools;
 pub mod overlays_pro;
 pub mod charts_batch;
+pub mod voice_ai;
 
 pub use button::{Button, Variant};
-pub use card::Card;
+pub use card::{Card, Settings};
 pub use checkbox::Checkbox;
+pub use code_editor::CodeEditor;
+pub use edit::TextEdit;
 pub use nav::{NavItem, Sidebar};
 pub use slider::Slider;
 pub use switch::Switch;
 pub use text::{Heading, Label};
-pub use text_input::TextInput;
+pub use text_input::{EditState, TextInput};
 pub use popover::Popover;
 pub use menu::MenuItem;
 pub use select::Select;
@@ -140,6 +143,9 @@ pub use devtools_views::{BlameLine, BlameView, CoverLine, Coverage, CoverageView
 pub use avatar_upload::{AvatarOut, AvatarUpload, UploadState};
 pub use studio_suite::{
     ArenaSlab, DivergingBar, PlanSpec, PromptTemplate, SchemaField, SuggestionDecision, WaffleSlice,
+};
+pub use voice_ai::{
+    VoiceNote, VoiceRecorder, VoiceRecorderOut, VoiceRecorderState, VoiceSession, VoiceSessionOut, VoiceSessionPhase,
 };
 
 use crate::color::Color;

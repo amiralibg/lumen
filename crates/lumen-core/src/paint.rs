@@ -127,6 +127,8 @@ pub struct TextDraw {
     pub alpha: f32,
     /// 0 for the main tree, then one per menu, dialog or tooltip layer.
     pub layer: u32,
+    /// When this draw came from `PaintCx::icon`, the Lucide icon name.
+    pub icon: Option<String>,
 }
 
 impl Painter {
@@ -367,7 +369,7 @@ impl Painter {
             }
             if let Some(ink) = ink {
                 let o = self.layer.1;
-                log.push(TextDraw { text: galley.text.clone(), ink: ink.translate(o), clip: self.clip, alpha: color.a * self.layer.0, layer: self.layer_index });
+                log.push(TextDraw { text: galley.text.clone(), ink: ink.translate(o), clip: self.clip, alpha: color.a * self.layer.0, layer: self.layer_index, icon: None });
             }
         }
         for q in quads {

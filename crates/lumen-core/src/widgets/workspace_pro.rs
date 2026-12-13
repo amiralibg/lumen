@@ -397,28 +397,31 @@ impl<'u> Terminal<'u> {
             true,
             None,
         );
-        ui.scroll(id.with("term_scroll")).pad(Sides::xy(12.0, 10.0)).gap(4.0).show(|ui| {
+        ui.scroll(id.with("term_scroll")).pad(Sides::xy(12.0, 10.0)).show(|ui| {
             let mut mono = ui.text_style(TextRole::Mono);
             mono.line_height = 19.0;
-            for line in lines {
-                let col = match line.tone {
-                    TermTone::Command => ui.color(Token::Foreground),
-                    TermTone::Output => ui.color(Token::TextSecondary),
-                    TermTone::Success => ui.color(Token::SuccessStrong),
-                    TermTone::Warn => ui.color(Token::WarningStrong),
-                    TermTone::Error => ui.color(Token::DangerStrong),
-                };
-                if line.tone == TermTone::Command {
-                    let prompt_c = ui.color(Token::AccentStrong);
-                    ui.begin(Style { dir: Dir::Row, width: Size::FILL, gap: 6.0, align: Align::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
-                    ui.text_leaf("$", mono, prompt_c, false, false, Style::default());
-                    let mut st_b = mono;
-                    st_b.weight = 600;
-                    ui.text_leaf(line.text.clone(), st_b, col, true, false, Style { width: Size::FILL, ..Default::default() });
-                    ui.end();
-                } else {
-                    ui.text_leaf(line.text.clone(), mono, col, true, false, Style { width: Size::FILL, ..Default::default() });
-                }
+            if !lines.is_empty() {
+                ui.virtual_rows("term_lines", lines.len()).estimate(19.0).gap(4.0).show(|ui, idx| {
+                    let line = &lines[idx];
+                    let col = match line.tone {
+                        TermTone::Command => ui.color(Token::Foreground),
+                        TermTone::Output => ui.color(Token::TextSecondary),
+                        TermTone::Success => ui.color(Token::SuccessStrong),
+                        TermTone::Warn => ui.color(Token::WarningStrong),
+                        TermTone::Error => ui.color(Token::DangerStrong),
+                    };
+                    if line.tone == TermTone::Command {
+                        let prompt_c = ui.color(Token::AccentStrong);
+                        ui.begin(Style { dir: Dir::Row, width: Size::FILL, gap: 6.0, align: Align::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
+                        ui.text_leaf("$", mono, prompt_c, false, false, Style::default());
+                        let mut st_b = mono;
+                        st_b.weight = 600;
+                        ui.text_leaf(line.text.clone(), st_b, col, true, false, Style { width: Size::FILL, ..Default::default() });
+                        ui.end();
+                    } else {
+                        ui.text_leaf(line.text.clone(), mono, col, true, false, Style { width: Size::FILL, ..Default::default() });
+                    }
+                });
             }
 
             // Live input prompt row.
@@ -429,6 +432,11 @@ impl<'u> Terminal<'u> {
             opts.style = mono;
             opts.placeholder = "Type a command (help, status, clear)…".into();
             let ed_out = ui.inline_edit(ed_id, input, opts);
+            ui.a11y_update(ed_id, |a| {
+                if a.label.is_none() {
+                    a.label = Some("Terminal command".into());
+                }
+            });
             if ed_out.key(Key::Enter) {
                 let cmd = input.trim().to_owned();
                 if !cmd.is_empty() {

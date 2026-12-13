@@ -1,6 +1,7 @@
 //! Overlays: edge-docked sheet/drawer, delayed hover card, right-click
 //! context menu, and anchored confirm popover.
 
+use crate::a11y::{A11y, Role};
 use crate::anim::Ease;
 use crate::id::Id;
 use crate::input::{CursorIcon, Key};
@@ -115,6 +116,13 @@ impl<'a> Sheet<'_, 'a> {
         let shadows = Elevation::Level3.shadows(ui.theme.darkness(), ui.color(Token::ShadowInk));
         let pad = ui.look().card.pad + 2.0;
 
+        ui.a11y(scrim_id, || A11y::new(Role::Group));
+        ui.a11y(panel_id, || {
+            A11y::new(Role::Dialog)
+                .label(title.clone().unwrap_or_else(|| "Sheet".into()))
+                .description(description.clone().unwrap_or_default())
+                .modal(true)
+        });
         let mut close_btn = false;
         let out = ui.layer(LayerPlace::Screen, vec2(0.0, 0.0), t, Some(scrim_id), |ui| {
             if let Some(root) = ui.layer_root_building() {
@@ -170,7 +178,8 @@ impl<'a> Sheet<'_, 'a> {
                 if let Some(t) = title {
                     let st = ui.text_style(TextRole::Heading3);
                     let fg = ui.color(Token::Foreground);
-                    ui.text_leaf(t, st, fg, true, false, Style::default());
+                    let n = ui.text_leaf(t, st, fg, true, false, Style::default());
+                    ui.a11y_node(n, || A11y::new(Role::Heading).level(2));
                 }
                 if let Some(d) = description {
                     let st = ui.text_style(TextRole::Body);

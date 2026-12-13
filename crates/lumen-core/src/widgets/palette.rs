@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use crate::a11y::{A11y, Role};
 use crate::anim::{Ease, SpringParams};
 use crate::id::Id;
 use crate::input::{CursorIcon, Key};
@@ -140,6 +141,9 @@ impl<'u, 'a> CommandPalette<'u, 'a> {
         let shadows = Elevation::Level3.shadows(ui.theme.darkness(), ui.color(Token::ShadowInk));
         let radius = ui.look().card.radius + 2.0;
 
+        let panel_id = id.with("panel");
+        ui.a11y(scrim_id, || A11y::new(Role::Group));
+        ui.a11y(panel_id, || A11y::new(Role::Dialog).label("Command palette").modal(true));
         ui.layer(LayerPlace::Screen, vec2(0.0, 0.0), t, Some(scrim_id), |ui| {
             if let Some(root) = ui.layer_root_building() {
                 let st = ui.node_style(root);
@@ -151,7 +155,7 @@ impl<'u, 'a> CommandPalette<'u, 'a> {
 
             ui.begin(
                 Style { width: Size::Fixed(panel_w), ..Default::default() },
-                Some(id.with("panel")),
+                Some(panel_id),
                 Sense::HOVER,
                 CursorIcon::Default,
                 true,
@@ -170,6 +174,12 @@ impl<'u, 'a> CommandPalette<'u, 'a> {
             o.style.size = (14.0 * ui.look().text_scale * 4.0).round() / 4.0;
             o.style.line_height = (22.0 * ui.look().text_scale).round();
             let ed = ui.inline_edit(edit_id, &mut query, o);
+            ui.a11y_update(edit_id, |a| {
+                a.role = Role::SearchInput;
+                if a.label.is_none() {
+                    a.label = Some("Search commands".into());
+                }
+            });
             if just_opened {
                 ui.inline_edit_caret_end(edit_id, &query);
                 ui.request_focus(edit_id);
@@ -294,6 +304,7 @@ impl<'u, 'a> CommandPalette<'u, 'a> {
                 let r_opt = (ui.look().control.radius[1] - 1.0).max(4.0);
 
                 let build_list = |ui: &mut Ui, active: &mut usize, chosen: &mut Option<&'a str>| {
+                    ui.a11y(rows_id, || A11y::new(Role::ListBox).label("Commands"));
                     ui.begin(
                         Style { width: Size::FILL, pad: Sides::all(6.0), gap: 2.0, ..Default::default() },
                         Some(rows_id),
@@ -338,6 +349,16 @@ impl<'u, 'a> CommandPalette<'u, 'a> {
                         let label_owned = cmd.label.to_owned();
                         let hl_owned = hl.clone();
 
+                        ui.a11y(rid, || {
+                            let mut a = A11y::new(Role::ListBoxOption)
+                                .label(cmd.label)
+                                .selected(hot)
+                                .position(pos, matches.len());
+                            if !cmd.shortcut.is_empty() {
+                                a = a.description(cmd.shortcut);
+                            }
+                            a
+                        });
                         ui.begin(
                             Style { dir: Dir::Row, width: Size::FILL, height: Size::Fixed(row_h), pad: Sides::xy(10.0, 0.0), gap: 10.0, align: Align::Center, ..Default::default() },
                             Some(rid),

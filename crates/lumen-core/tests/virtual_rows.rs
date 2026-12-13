@@ -222,3 +222,82 @@ fn lazy_table_scrolls_under_its_header_and_navigates() {
     assert_eq!(h.s.clicked, Some(1));
 }
 
+#[test]
+fn heavy_views_virtualize_thousands_of_rows() {
+    use std::collections::BTreeSet;
+
+    fn run2(mut f: impl FnMut(&mut Ui)) -> usize {
+        let mut ui = Ui::new();
+        ui.set_accessibility(true);
+        let _ = ui.run(RawInput { screen_size: vec2(640.0, 400.0), time: 1.0, ..Default::default() }, &mut f);
+        let out = ui.run(RawInput { screen_size: vec2(640.0, 400.0), time: 1.1, ..Default::default() }, &mut f);
+        out.a11y.unwrap().nodes.len()
+    }
+
+    // 1. LogViewer: 5,000 log entries inside its internal 240px scroll area.
+    let logs: Vec<LogEntry> = (0..5_000)
+        .map(|i| LogEntry::new("12:00:00", LogLevel::Info, "worker", format!("event #{i}")))
+        .collect();
+    let n_log_nodes = run2(|ui| {
+        ui.log_viewer("lv", &logs).height(240.0).show();
+    });
+    assert!(n_log_nodes < 120, "LogViewer should virtualize 5k rows, got {n_log_nodes} a11y nodes");
+
+    // 2. Terminal: 5,000 lines inside its internal 220px scroll area.
+    let term_lines: Vec<TermLine> = (0..5_000).map(|i| TermLine::out(format!("line {i}"))).collect();
+    let mut cmd = String::new();
+    let n_term_nodes = run2(|ui| {
+        ui.terminal("term", &term_lines, &mut cmd).height(220.0).show();
+    });
+    assert!(n_term_nodes < 120, "Terminal should virtualize 5k lines, got {n_term_nodes} a11y nodes");
+
+    // 3. DiffViewer: 5,000 diff lines inside an enclosing scroll area.
+    let diff: String = (0..5_000).map(|i| format!("+let line_{i} = {i};\n")).collect();
+    let n_diff_nodes = run2(|ui| {
+        ui.scroll("ds").height(240.0).show(|ui| {
+            ui.diff_viewer("dv", "big.rs", &diff).show();
+        });
+    });
+    assert!(n_diff_nodes < 120, "DiffViewer should virtualize 5k lines, got {n_diff_nodes} a11y nodes");
+
+    // 4. Tree: 5,000 nodes inside an enclosing scroll area.
+    let tree_nodes: Vec<TreeNode> = (0..5_000).map(|i| TreeNode::leaf(format!("n{i}"), format!("file_{i}.rs"))).collect();
+    let mut exp = BTreeSet::new();
+    let mut sel = "n0".to_owned();
+    let n_tree_nodes = run2(|ui| {
+        ui.scroll("ts").height(240.0).show(|ui| {
+            ui.tree("tr", &tree_nodes, &mut exp, &mut sel).show();
+        });
+    });
+    assert!(n_tree_nodes < 120, "Tree should virtualize 5k rows, got {n_tree_nodes} a11y nodes");
+
+    // 5. TreeTable: 5,000 rows inside an enclosing scroll area.
+    let tt_rows: Vec<TreeTableRow> = (0..5_000).map(|i| TreeTableRow::new(format!("r{i}"), &[&format!("item_{i}"), "12 KB"])).collect();
+    let mut tt_exp = BTreeSet::new();
+    let mut tt_sel = "r0".to_owned();
+    let n_tt_nodes = run2(|ui| {
+        ui.scroll("tts").height(240.0).show(|ui| {
+            ui.tree_table("tt", &[("Name", 0.0), ("Size", 80.0)], &tt_rows, &mut tt_exp, &mut tt_sel);
+        });
+    });
+    assert!(n_tt_nodes < 120, "TreeTable should virtualize 5k rows, got {n_tt_nodes} a11y nodes");
+
+    // 6. ProblemsPanel: 5,000 diagnostics inside an enclosing scroll area.
+    let probs: Vec<Problem> = (0..5_000)
+        .map(|i| Problem {
+            severity: if i % 3 == 0 { Severity::Error } else { Severity::Warning },
+            file: format!("src/mod_{}.rs", i % 50),
+            line: (i + 1) as u32,
+            col: 1,
+            message: format!("diagnostic #{i}"),
+            source: "rustc".into(),
+        })
+        .collect();
+    let n_prob_nodes = run2(|ui| {
+        ui.scroll("ps").height(240.0).show(|ui| {
+            ui.problems_panel("pp", &probs);
+        });
+    });
+    assert!(n_prob_nodes < 150, "ProblemsPanel should virtualize 5k diagnostics, got {n_prob_nodes} a11y nodes");
+}
+

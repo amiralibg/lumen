@@ -266,64 +266,74 @@ impl<'u> CodeBlock<'u> {
             12.0
         };
 
-        ui.begin(
-            Style {
-                width: Size::FILL,
-                dir: Dir::Column,
-                pad: Sides::xy(0.0, 8.0),
-                ..Default::default()
-            },
-            None,
-            Sense::NONE,
-            CursorIcon::Default,
-            true,
-            None,
-        );
-
+        let max_line_w = lines
+            .iter()
+            .map(|l| ui.galley(l, &mono).width)
+            .fold(0.0f32, f32::max);
+        let content_min_w = (gutter_w + max_line_w + 20.0).ceil();
         let lang = self.language.to_ascii_lowercase();
-        for (idx, &raw_line) in lines.iter().enumerate() {
-            let line_no = idx + 1;
-            let is_hl = self.highlight_lines.contains(&line_no);
-            let spans = tokenize_line(raw_line, &lang);
-            let colored_spans: Vec<(Range<usize>, Color)> = spans.into_iter().map(|(r, k)| (r, ui.color(syn_token(k)))).collect();
-            let hl_bg = if is_hl { ui.color(Token::AccentSubtle).multiply_alpha(0.65) } else { Color::TRANSPARENT };
-            let hl_bar = ui.color(Token::Accent);
-            let ln_c = if is_hl { ui.color(Token::AccentStrong) } else { ui.color(Token::TextMuted) };
-            let line_owned = raw_line.to_owned();
-            let mono_cl = mono;
-            let show_ln = self.line_numbers;
+        let show_ln = self.line_numbers;
+        let hl_lines = &self.highlight_lines;
 
-            ui.leaf(
-                Style { width: Size::FILL, ..Default::default() },
-                vec2(200.0, line_h),
+        ui.scroll_row(("code_x", id), Style { width: Size::FILL, ..Default::default() }, |ui| {
+            ui.begin(
+                Style {
+                    width: Size::FILL,
+                    min: vec2(content_min_w, 0.0),
+                    dir: Dir::Column,
+                    pad: Sides::xy(0.0, 8.0),
+                    ..Default::default()
+                },
                 None,
                 Sense::NONE,
                 CursorIcon::Default,
-                Some(Box::new(move |cx, r| {
-                    if is_hl {
-                        cx.painter.rect(r, hl_bg);
-                        cx.painter.rect(Rect::from_xywh(r.min.x, r.min.y, 2.5, r.height()), hl_bar);
-                    }
-                    let y = r.min.y + (r.height() - mono_cl.line_height) / 2.0;
-                    if show_ln {
-                        let ln_str = format!("{line_no}");
-                        let g_ln = cx.galley(&ln_str, &mono_cl);
-                        cx.painter.text(cx.text, &g_ln, vec2(r.min.x + gutter_w - 10.0 - g_ln.width, y), ln_c);
-                    }
-                    if !line_owned.is_empty() {
-                        let code_x = r.min.x + gutter_w + 4.0;
-                        let full = cx.galley(&line_owned, &mono_cl);
-                        for (rg, col) in &colored_spans {
-                            let piece = cx.galley(&line_owned[rg.clone()], &mono_cl);
-                            let dx = full.x_for_index(rg.start);
-                            cx.painter.text(cx.text, &piece, vec2(code_x + dx, y), *col);
-                        }
-                    }
-                })),
+                false,
+                None,
             );
-        }
 
-        ui.end();
+            for (idx, &raw_line) in lines.iter().enumerate() {
+                let line_no = idx + 1;
+                let is_hl = hl_lines.contains(&line_no);
+                let spans = tokenize_line(raw_line, &lang);
+                let colored_spans: Vec<(Range<usize>, Color)> = spans.into_iter().map(|(r, k)| (r, ui.color(syn_token(k)))).collect();
+                let hl_bg = if is_hl { ui.color(Token::AccentSubtle).multiply_alpha(0.65) } else { Color::TRANSPARENT };
+                let hl_bar = ui.color(Token::Accent);
+                let ln_c = if is_hl { ui.color(Token::AccentStrong) } else { ui.color(Token::TextMuted) };
+                let line_owned = raw_line.to_owned();
+                let mono_cl = mono;
+
+                ui.leaf(
+                    Style { width: Size::FILL, ..Default::default() },
+                    vec2(content_min_w, line_h),
+                    None,
+                    Sense::NONE,
+                    CursorIcon::Default,
+                    Some(Box::new(move |cx, r| {
+                        if is_hl {
+                            cx.painter.rect(r, hl_bg);
+                            cx.painter.rect(Rect::from_xywh(r.min.x, r.min.y, 2.5, r.height()), hl_bar);
+                        }
+                        let y = r.min.y + (r.height() - mono_cl.line_height) / 2.0;
+                        if show_ln {
+                            let ln_str = format!("{line_no}");
+                            let g_ln = cx.galley(&ln_str, &mono_cl);
+                            cx.painter.text(cx.text, &g_ln, vec2(r.min.x + gutter_w - 10.0 - g_ln.width, y), ln_c);
+                        }
+                        if !line_owned.is_empty() {
+                            let code_x = r.min.x + gutter_w + 4.0;
+                            let full = cx.galley(&line_owned, &mono_cl);
+                            for (rg, col) in &colored_spans {
+                                let piece = cx.galley(&line_owned[rg.clone()], &mono_cl);
+                                let dx = full.x_for_index(rg.start);
+                                cx.painter.text(cx.text, &piece, vec2(code_x + dx, y), *col);
+                            }
+                        }
+                    })),
+                );
+            }
+
+            ui.end();
+        });
         ui.end();
         let rect = ui.rect_of(id).unwrap_or(Rect::ZERO);
         Response { id, rect, hovered: false, clicked: false, changed: false, focused: false }
@@ -1223,7 +1233,7 @@ impl<'u, 'a> LogViewer<'u, 'a> {
             true,
             None,
         );
-        ui.scroll(id.with("log_scroll")).pad(Sides::xy(10.0, 8.0)).gap(2.0).show(|ui| {
+        ui.scroll(id.with("log_scroll")).pad(Sides::xy(10.0, 8.0)).show(|ui| {
             let mut mono = ui.text_style(TextRole::Mono);
             mono.line_height = 19.0;
             if filtered.is_empty() {
@@ -1231,71 +1241,73 @@ impl<'u, 'a> LogViewer<'u, 'a> {
                 ui.begin(Style { width: Size::FILL, pad: Sides::xy(6.0, 24.0), align: Align::Center, ..Default::default() }, None, Sense::NONE, CursorIcon::Default, false, None);
                 ui.text_leaf("No matching log entries.", mono, mc, false, false, Style::default());
                 ui.end();
-            }
-            for (idx, (entry, msg_hl)) in filtered.iter().enumerate() {
-                let row_id = id.with(("lrow", idx));
-                let rix = ui.interact(row_id, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
-                if rix.clicked {
-                    ui.set_copied_text(format!("{} [{}] {}: {}", entry.time, entry.level.label().trim(), entry.target, entry.message));
-                }
-                let h = ui.fade(row_id, 0, rix.hovered, 0.08, 0.12, Ease::Linear);
-                let hov_c = ui.color(Token::Hover).multiply_alpha(h);
-                let row_tint = match entry.level {
-                    LogLevel::Error => ui.color(Token::DangerSubtle).multiply_alpha(0.32),
-                    LogLevel::Warn => ui.color(Token::WarningSubtle).multiply_alpha(0.22),
-                    LogLevel::Info => Color::TRANSPARENT,
-                };
-                let (lvl_fg, lvl_bg) = match entry.level {
-                    LogLevel::Info => (ui.color(Token::InfoStrong), ui.color(Token::InfoSubtle)),
-                    LogLevel::Warn => (ui.color(Token::WarningStrong), ui.color(Token::WarningSubtle)),
-                    LogLevel::Error => (ui.color(Token::DangerStrong), ui.color(Token::DangerSubtle)),
-                };
-                let time_c = ui.color(Token::TextMuted);
-                let tgt_c = ui.color(Token::AccentStrong);
-                let msg_c = if entry.level == LogLevel::Error { ui.color(Token::DangerStrong) } else { ui.color(Token::Foreground) };
-                let hl_fg = ui.color(Token::AccentStrong);
-                let hl_bg = ui.color(Token::AccentSubtle);
+            } else {
+                ui.virtual_rows("log_rows", filtered.len()).estimate(23.0).gap(2.0).show(|ui, idx| {
+                    let (entry, msg_hl) = &filtered[idx];
+                    let row_id = id.with(("lrow", idx));
+                    let rix = ui.interact(row_id, Sense { click: true, drag: false, focusable: false, scroll: false }, false);
+                    if rix.clicked {
+                        ui.set_copied_text(format!("{} [{}] {}: {}", entry.time, entry.level.label().trim(), entry.target, entry.message));
+                    }
+                    let h = ui.fade(row_id, 0, rix.hovered, 0.08, 0.12, Ease::Linear);
+                    let hov_c = ui.color(Token::Hover).multiply_alpha(h);
+                    let row_tint = match entry.level {
+                        LogLevel::Error => ui.color(Token::DangerSubtle).multiply_alpha(0.32),
+                        LogLevel::Warn => ui.color(Token::WarningSubtle).multiply_alpha(0.22),
+                        LogLevel::Info => Color::TRANSPARENT,
+                    };
+                    let (lvl_fg, lvl_bg) = match entry.level {
+                        LogLevel::Info => (ui.color(Token::InfoStrong), ui.color(Token::InfoSubtle)),
+                        LogLevel::Warn => (ui.color(Token::WarningStrong), ui.color(Token::WarningSubtle)),
+                        LogLevel::Error => (ui.color(Token::DangerStrong), ui.color(Token::DangerSubtle)),
+                    };
+                    let time_c = ui.color(Token::TextMuted);
+                    let tgt_c = ui.color(Token::AccentStrong);
+                    let msg_c = if entry.level == LogLevel::Error { ui.color(Token::DangerStrong) } else { ui.color(Token::Foreground) };
+                    let hl_fg = ui.color(Token::AccentStrong);
+                    let hl_bg = ui.color(Token::AccentSubtle);
 
-                let time_s = entry.time.clone();
-                let lvl_s = entry.level.label();
-                let tgt_s = entry.target.clone();
-                let msg_s = entry.message.clone();
-                let hl_cl = msg_hl.clone();
-                let mono_cl = mono;
+                    let time_s = entry.time.clone();
+                    let lvl_s = entry.level.label();
+                    let tgt_s = entry.target.clone();
+                    let msg_s = entry.message.clone();
+                    let hl_cl = msg_hl.clone();
+                    let mono_cl = mono;
 
-                ui.leaf(
-                    Style { width: Size::FILL, ..Default::default() },
-                    vec2(260.0, 23.0),
-                    Some(row_id),
-                    Sense { click: true, drag: false, focusable: false, scroll: false },
-                    CursorIcon::Pointer,
-                    Some(Box::new(move |cx, r| {
-                        let bg = row_tint.over(hov_c);
-                        if bg.a > 0.0 {
-                            cx.painter.rrect(r, Corners::all(5.0), bg, 0.0, Color::TRANSPARENT);
-                        }
-                        let y = r.min.y + (r.height() - mono_cl.line_height) / 2.0;
-                        let mut x = r.min.x + 6.0;
-                        let g_t = cx.galley(&time_s, &mono_cl);
-                        cx.painter.text(cx.text, &g_t, vec2(x, y), time_c);
-                        x += g_t.width + 8.0;
+                    ui.leaf(
+                        Style { width: Size::FILL, ..Default::default() },
+                        vec2(260.0, 23.0),
+                        Some(row_id),
+                        Sense { click: true, drag: false, focusable: false, scroll: false },
+                        CursorIcon::Pointer,
+                        Some(Box::new(move |cx, r| {
+                            let bg = row_tint.over(hov_c);
+                            if bg.a > 0.0 {
+                                cx.painter.rrect(r, Corners::all(5.0), bg, 0.0, Color::TRANSPARENT);
+                            }
+                            let y = r.min.y + (r.height() - mono_cl.line_height) / 2.0;
+                            let mut x = r.min.x + 6.0;
+                            let g_t = cx.galley(&time_s, &mono_cl);
+                            cx.painter.text(cx.text, &g_t, vec2(x, y), time_c);
+                            x += g_t.width + 8.0;
 
-                        let g_l = cx.galley(lvl_s, &mono_cl);
-                        let pill_w = 38.0;
-                        let pill = Rect::from_xywh(x, r.min.y + 3.0, pill_w, r.height() - 6.0);
-                        cx.painter.rrect(pill, Corners::all(4.0), lvl_bg, 0.0, Color::TRANSPARENT);
-                        cx.painter.text(cx.text, &g_l, vec2(x + (pill_w - g_l.width) / 2.0, y), lvl_fg);
-                        x += pill.width() + 8.0;
+                            let g_l = cx.galley(lvl_s, &mono_cl);
+                            let pill_w = 38.0;
+                            let pill = Rect::from_xywh(x, r.min.y + 3.0, pill_w, r.height() - 6.0);
+                            cx.painter.rrect(pill, Corners::all(4.0), lvl_bg, 0.0, Color::TRANSPARENT);
+                            cx.painter.text(cx.text, &g_l, vec2(x + (pill_w - g_l.width) / 2.0, y), lvl_fg);
+                            x += pill.width() + 8.0;
 
-                        let g_tg = cx.galley(&tgt_s, &mono_cl);
-                        cx.painter.text(cx.text, &g_tg, vec2(x, y), tgt_c);
-                        x += g_tg.width + 8.0;
+                            let g_tg = cx.galley(&tgt_s, &mono_cl);
+                            cx.painter.text(cx.text, &g_tg, vec2(x, y), tgt_c);
+                            x += g_tg.width + 8.0;
 
-                        cx.painter.push_clip(Rect::from_xywh(x, r.min.y, (r.max.x - x - 4.0).max(0.0), r.height()));
-                        paint_highlighted(cx, &msg_s, &mono_cl, vec2(x, y), msg_c, &hl_cl, hl_fg, hl_bg);
-                        cx.painter.pop_clip();
-                    })),
-                );
+                            cx.painter.push_clip(Rect::from_xywh(x, r.min.y, (r.max.x - x - 4.0).max(0.0), r.height()));
+                            paint_highlighted(cx, &msg_s, &mono_cl, vec2(x, y), msg_c, &hl_cl, hl_fg, hl_bg);
+                            cx.painter.pop_clip();
+                        })),
+                    );
+                });
             }
         });
         ui.end();
